@@ -94,20 +94,53 @@ cities / streets / houses    +     building footprints
 
 ### Дамп города в JSON (`scripts/dump-city.mjs`)
 
-Адаптивный substring-поиск + **пауза между запросами** + checkpoint (можно прервать и продолжить).
+Адаптивный substring-поиск + **пауза между запросами** + checkpoint (можно прервать и продолжить с того же места).
+
+#### Примеры: м. Кам’янське
+
+Параметры: `regionId=3`, `dsoId=301` (ДнЕМ), `cityId=8`.
 
 ```bash
-# Кам’янське (cityId=8), пауза 400ms, smart-сиды
+# 1) Полный дамп (улицы → дома → группы → JSON), пауза 400ms
+npm run dump:city -- --regionId=3 --dsoId=301 --cityId=8 --delayMs=400 --seed=smart
+
+# то же короче (region/dso уже по умолчанию 3/301)
 npm run dump:city -- --cityId=8 --delayMs=400 --seed=smart
 
-# Только улицы / дома / группы / финальный JSON
-npm run dump:city -- --cityId=8 --phase=streets
-npm run dump:city -- --cityId=8 --phase=houses
-npm run dump:city -- --cityId=8 --phase=groups
+# 2) По фазам (удобно, если ночь / долгий прогон)
+npm run dump:city -- --cityId=8 --delayMs=400 --phase=streets
+npm run dump:city -- --cityId=8 --delayMs=400 --phase=houses
+npm run dump:city -- --cityId=8 --delayMs=400 --phase=groups
 
-# Полный перебор 3-грам (медленно, но полнее)
-npm run dump:city -- --cityId=8 --seed=full --delayMs=500
+# 3) Только пересобрать итоговый JSON из checkpoint (без API)
+npm run dump:city -- --cityId=8 --phase=export
+
+# 4) Быстрый смоук-тест (5 запросов улиц, не полный справочник)
+npm run dump:city -- --cityId=8 --phase=streets --maxStreetQueries=5
+
+# 5) Более полный обход улиц (медленно; сильнее нагрузка — увеличь delay)
+npm run dump:city -- --cityId=8 --seed=full --delayMs=500 --phase=streets
 ```
+
+После успешного прогона для Кам’янського:
+
+| Файл | Назначение |
+|------|------------|
+| `data/checkpoint-3-301-8.json` | прогресс / resume |
+| `data/city-3-301-8.json` | результат: `byGroup` + `addresses` |
+
+#### Другие города (ДнЕМ)
+
+Сначала список городов:
+
+`GET .../addresses/v2/cities?regionId=3&dsoId=301`  
+Примеры: `cityId=6` — м. Дніпро, `cityId=8` / `9` — м. Кам’янське (в справочнике два написания).
+
+```bash
+npm run dump:city -- --cityId=8 --delayMs=400 --seed=smart
+```
+
+#### Флаги
 
 | Флаг | Смысл |
 |------|--------|
@@ -117,11 +150,6 @@ npm run dump:city -- --cityId=8 --seed=full --delayMs=500
 | `--seed=smart\|letters\|full` | насколько агрессивно искать улицы |
 | `--phase=…` | `streets` \| `houses` \| `groups` \| `export` \| `all` |
 | `--maxStreetQueries=N` | лимит для теста |
-
-Файлы:
-
-- `data/checkpoint-{region}-{dso}-{city}.json` — прогресс
-- `data/city-{region}-{dso}-{city}.json` — результат: `byGroup` + плоский `addresses`
 
 Формат `byGroup["13.1"].streets["2681"].houses[]` — дома уже разложены по группам.
 
