@@ -83,7 +83,7 @@ h1 {
   border-color: var(--ink);
 }
 
-#search {
+#search, .horizon select {
   flex: 1;
   min-width: 0;
   border: 1px solid var(--line);
@@ -91,7 +91,19 @@ h1 {
   padding: 8px 12px;
   font: inherit;
   background: #fff;
+  color: inherit;
 }
+
+.horizon {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0 16px 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.horizon select { width: 100%; }
 
 #groups {
   list-style: none;
@@ -117,8 +129,9 @@ h1 {
   box-shadow: inset 0 0 0 1px var(--ink);
 }
 
-.group.empty {
-  opacity: 0.55;
+.group.empty,
+.group.off {
+  opacity: 0.45;
 }
 
 .swatch {
@@ -158,6 +171,7 @@ h1 {
 .bar i.yes { background: var(--yes); }
 .bar i.no { background: var(--no); }
 .bar i.maybe { background: var(--maybe); }
+.bar i.mark { outline: 1px solid var(--ink); outline-offset: -1px; }
 
 .maplibregl-popup-content {
   font: 13px/1.4 "Segoe UI", system-ui, sans-serif;

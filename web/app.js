@@ -13,10 +13,13 @@ const groupById = new Map(city.groups.map((group) => [group.id, group]))
 const selected = new Set()
 let mode = 'group'
 let query = ''
+let horizonHours = null
 
 const summary = document.querySelector('#summary')
 const list = document.querySelector('#groups')
-summary.textContent = `${city.matchedBuildings.toLocaleString('uk')} будинків на карті з ${city.dtekHouses.toLocaleString('uk')} адрес ДТЕК. Графік ${city.today || ''}.`
+const horizon = document.querySelector('#horizon')
+const baseSummary = `${city.matchedBuildings.toLocaleString('uk')} будинків на карті з ${city.dtekHouses.toLocaleString('uk')} адрес ДТЕК. Графік ${city.today || ''}.`
+summary.textContent = baseSummary
 
 function statusAt(groupId, minute) {
   const slots = groupById.get(groupId)?.slots || []
@@ -41,10 +44,58 @@ function hourStatus(group, hour) {
   return statusAt(group.id, minute)
 }
 
+function clockLabel(minute) {
+  const hour = Math.floor(minute / 60)
+  const rest = minute % 60
+  return `${String(hour).padStart(2, '0')}:${String(rest).padStart(2, '0')}`
+}
+
+function hoursAheadLabel(hours) {
+  if (hours === 0) return 'Зараз'
+  const mod10 = hours % 10
+  const mod100 = hours % 100
+  let word = 'годин'
+  if (mod10 === 1 && mod100 !== 11) word = 'годину'
+  else if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) word = 'години'
+  return `Через ${hours} ${word}`
+}
+
+function targetMinute() {
+  const minute = nowMinute() + (horizonHours || 0) * 60
+  return Math.min(minute, 24 * 60 - 1)
+}
+
+function fillHorizon() {
+  const previous = horizon.value
+  const minute = nowMinute()
+  const options = ['<option value="">Без фільтра</option>']
+  for (let hours = 0; hours <= 24; hours += 1) {
+    const at = minute + hours * 60
+    if (at >= 24 * 60) break
+    options.push(`<option value="${hours}">${hoursAheadLabel(hours)} · ${clockLabel(at)}</option>`)
+  }
+  horizon.innerHTML = options.join('')
+  const stillThere = [...horizon.options].some((option) => option.value === previous)
+  horizon.value = stillThere ? previous : ''
+  if (!stillThere) horizonHours = null
+}
+
+function groupIds(value) {
+  return String(value || '')
+    .split('|')
+    .filter(Boolean)
+}
+
+function hasLight(groups, minute) {
+  return groups.length > 0 && groups.every((id) => statusAt(id, minute) === 'yes')
+}
+
 function paintBar(group) {
+  const mark = horizonHours == null ? -1 : Math.floor(targetMinute() / 60)
   return `<span class="bar">${Array.from({ length: 24 }, (_, hour) => {
     const status = hourStatus(group, hour)
-    return `<i class="${status || ''}"></i>`
+    const marked = hour === mark ? ' mark' : ''
+    return `<i class="${status || ''}${marked}"></i>`
   }).join('')}</span>`
 }
 
@@ -53,7 +104,8 @@ function renderList() {
     .map((group) => {
       const active = selected.has(group.id) ? ' active' : ''
       const empty = group.houses ? '' : ' empty'
-      return `<li><button type="button" class="group${active}${empty}" data-group="${group.id}">
+      const off = horizonHours != null && statusAt(group.id, targetMinute()) !== 'yes' ? ' off' : ''
+      return `<li><button type="button" class="group${active}${empty}${off}" data-group="${group.id}">
         <span class="swatch" style="background:${group.color}"></span>
         <span class="name">${group.id}</span>
         <span class="count">${group.houses.toLocaleString('uk')}</span>
@@ -63,6 +115,18 @@ function renderList() {
     .join('')
 }
 
+function refreshSummary() {
+  if (horizonHours == null) {
+    summary.textContent = baseSummary
+    return
+  }
+  const minute = targetMinute()
+  const shown = city.features.filter((feature) => hasLight(groupIds(feature.properties.groups), minute)).length
+  const when = horizonHours === 0 ? 'зараз' : hoursAheadLabel(horizonHours).toLowerCase()
+  summary.textContent = `Світло ${when}, о ${clockLabel(minute)}. На карті ${shown.toLocaleString('uk')} будинків.`
+}
+
+fillHorizon()
 renderList()
 
 const map = new maplibregl.Map({
@@ -74,6 +138,7 @@ const map = new maplibregl.Map({
 map.addControl(new maplibregl.NavigationControl(), 'top-right')
 
 function matchColor() {
+  if (horizonHours != null) return '#2d6a4f'
   if (mode === 'now') {
     const minute = nowMinute()
     const expr = ['match', ['get', 'group']]
@@ -91,6 +156,13 @@ function matchColor() {
   return expr
 }
 
+function lightFilter() {
+  const minute = targetMinute()
+  const dark = city.groups.filter((group) => statusAt(group.id, minute) !== 'yes').map((group) => group.id)
+  const wrapped = ['concat', '|', ['get', 'groups'], '|']
+  return dark.map((id) => ['==', ['index-of', `|${id}|`, wrapped], -1])
+}
+
 function applyFilter() {
   const filters = ['all']
   if (selected.size) filters.push(['in', ['get', 'group'], ['literal', [...selected]]])
@@ -101,9 +173,16 @@ function applyFilter() {
       ['>=', ['index-of', query, ['downcase', ['get', 'house']]], 0],
     ])
   }
+  if (horizonHours != null) filters.push(...lightFilter())
   const filter = filters.length > 1 ? filters : null
   map.setFilter('buildings', filter)
   map.setFilter('buildings-line', filter)
+}
+
+function paintBuildings() {
+  if (!map.getLayer('buildings')) return
+  map.setPaintProperty('buildings', 'fill-color', matchColor())
+  applyFilter()
 }
 
 map.on('style.load', () => {
@@ -150,8 +229,7 @@ map.on('style.load', () => {
       : String(props.groups || '')
           .split('|')
           .filter(Boolean)
-    const group = groupById.get(props.group)
-    const minute = nowMinute()
+    const minute = horizonHours == null ? nowMinute() : targetMinute()
     const status = statusAt(props.group, minute)
     const lines = groups
       .map((id) => {
@@ -162,7 +240,7 @@ map.on('style.load', () => {
     new maplibregl.Popup({ closeButton: false, maxWidth: '280px' })
       .setLngLat(event.lngLat)
       .setHTML(
-        `<div class="popup"><b>${props.street}, ${props.house}</b><div>${lines}</div><div class="sub">${STATUS[status] || ''}${props.multi ? ' · дві лінії' : ''}</div></div>`,
+        `<div class="popup"><b>${props.street}, ${props.house}</b><div>${lines}</div><div class="sub">${clockLabel(minute)} · ${STATUS[status] || ''}${props.multi ? ' · дві лінії' : ''}</div></div>`,
       )
       .addTo(map)
   })
@@ -179,14 +257,22 @@ document.querySelector('#mode-group').addEventListener('click', () => {
   mode = 'group'
   document.querySelector('#mode-group').classList.add('active')
   document.querySelector('#mode-now').classList.remove('active')
-  if (map.getLayer('buildings')) map.setPaintProperty('buildings', 'fill-color', matchColor())
+  paintBuildings()
 })
 
 document.querySelector('#mode-now').addEventListener('click', () => {
   mode = 'now'
   document.querySelector('#mode-now').classList.add('active')
   document.querySelector('#mode-group').classList.remove('active')
-  if (map.getLayer('buildings')) map.setPaintProperty('buildings', 'fill-color', matchColor())
+  paintBuildings()
+})
+
+horizon.addEventListener('change', () => {
+  horizonHours = horizon.value === '' ? null : Number(horizon.value)
+  fillHorizon()
+  renderList()
+  refreshSummary()
+  paintBuildings()
 })
 
 list.addEventListener('click', (event) => {
@@ -196,15 +282,18 @@ list.addEventListener('click', (event) => {
   if (selected.has(id)) selected.delete(id)
   else selected.add(id)
   renderList()
-  if (map.getLayer('buildings')) applyFilter()
+  paintBuildings()
 })
 
 document.querySelector('#show-all').addEventListener('click', () => {
   selected.clear()
   query = ''
+  horizonHours = null
   document.querySelector('#search').value = ''
+  horizon.value = ''
   renderList()
-  if (map.getLayer('buildings')) applyFilter()
+  refreshSummary()
+  paintBuildings()
 })
 
 document.querySelector('#search').addEventListener('input', (event) => {
