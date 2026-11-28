@@ -133,22 +133,93 @@ const STREET_TYPES = new Set([
   'квартал',
 ])
 
+const STREET_TYPE_CANON = {
+  вулиця: 'вул',
+  вул: 'вул',
+  проспект: 'просп',
+  просп: 'просп',
+  провулок: 'пров',
+  пров: 'пров',
+  бульвар: 'бул',
+  бул: 'бул',
+  площа: 'пл',
+  пл: 'пл',
+  майдан: 'пл',
+  шосе: 'шосе',
+  набережна: 'наб',
+  наб: 'наб',
+  узвіз: 'узв',
+  узв: 'узв',
+  тупик: 'туп',
+  туп: 'туп',
+  проїзд: 'проїзд',
+  алея: 'алея',
+  квартал: 'квартал',
+}
+
 function arg(name, fallback) {
   const hit = process.argv.find((item) => item.startsWith(`--${name}=`))
   return hit ? hit.slice(name.length + 3) : fallback
 }
 
-function normStreet(value) {
-  const words = String(value)
+/** Keep 2-й as one token; strip street-type words; stem UA surname endings. */
+function streetParts(value) {
+  let text = String(value)
     .toLowerCase()
     .replace(/['’ʼ`]/g, "'")
-    .replace(/[-./]+/g, ' ')
-    .replace(/[^\p{L}\p{N}\s']/gu, ' ')
+  text = text.replace(/(\d+)\s*-\s*([йяєї])/gu, '$1$2')
+  text = text.replace(/[-./]+/g, ' ')
+  text = text.replace(/[^\p{L}\p{N}\s']/gu, ' ')
+  const raw = text
     .split(/\s+/)
     .map((word) => word.replace(/'/g, ''))
-    .filter((word) => word && !STREET_TYPES.has(word) && word !== 'ім' && word !== 'імені')
-  words.sort((a, b) => a.localeCompare(b, 'uk'))
-  return words.join(' ')
+    .filter(Boolean)
+
+  let type = ''
+  const words = []
+  for (const word of raw) {
+    if (STREET_TYPE_CANON[word]) {
+      if (!type) type = STREET_TYPE_CANON[word]
+      continue
+    }
+    if (word === 'ім' || word === 'імені') continue
+    words.push(word)
+  }
+
+  const ordinals = words
+    .filter((word) => /^\d+[йяєї]?$/u.test(word))
+    .map((word) => word.replace(/[яєї]/u, 'й'))
+    .sort()
+    .join('|')
+  const stems = [
+    ...new Set(
+      words
+        .filter((word) => !/^\d+[йяєї]?$/u.test(word))
+        .map((word) =>
+          word
+            .replace(/(ського|ському|ською|ський|ська|ське)$/u, 'ськ')
+            .replace(/(цького|цькому|цькою|цький|цька|цьке)$/u, 'цьк')
+            .replace(/(ого|ому|ою|ої|ий|ій|а|я|е|у|і)$/u, ''),
+        )
+        .filter((word) => word.length >= 3),
+    ),
+  ].sort((a, b) => a.localeCompare(b, 'uk'))
+
+  return { type, ordinals, stems }
+}
+
+function streetsCompatible(a, b) {
+  if (a.ordinals !== b.ordinals) return false
+  if (!a.stems.length || !b.stems.length) return false
+  if (a.type && b.type && a.type !== b.type) return false
+  const [small, big] = a.stems.length <= b.stems.length ? [a.stems, b.stems] : [b.stems, a.stems]
+  const bigSet = new Set(big)
+  return small.every((stem) => bigSet.has(stem))
+}
+
+function normStreet(value) {
+  const { type, ordinals, stems } = streetParts(value)
+  return [type, ordinals, ...stems].filter(Boolean).join(' ')
 }
 
 function normHouse(value) {
@@ -198,26 +269,56 @@ async function ensureOsm(osmPath) {
 }
 
 function indexAddresses(addresses) {
-  const index = new Map()
+  /** @type {Map<string, {street: string, house: string, parts: ReturnType<typeof streetParts>, groups: Set<string>}[]>} */
+  const byHouse = new Map()
   for (const row of addresses) {
-    const street = normStreet(row.street)
+    const parts = streetParts(row.street)
     const house = normHouse(row.house)
-    if (!street || !house) continue
-    const key = `${street}\n${house}`
-    let bucket = index.get(key)
+    if (!parts.stems.length || !house) continue
+    let list = byHouse.get(house)
+    if (!list) {
+      list = []
+      byHouse.set(house, list)
+    }
+    let bucket = list.find(
+      (item) =>
+        item.parts.type === parts.type &&
+        item.parts.ordinals === parts.ordinals &&
+        item.parts.stems.join(' ') === parts.stems.join(' '),
+    )
     if (!bucket) {
       bucket = {
         street: row.street,
         house: row.house,
+        parts,
         groups: new Set(),
       }
-      index.set(key, bucket)
+      list.push(bucket)
     }
     for (const group of row.groups?.length ? row.groups : [row.group].filter(Boolean)) {
       bucket.groups.add(group)
     }
   }
-  return index
+  return byHouse
+}
+
+function lookupAddress(index, streetName, houseName) {
+  const house = normHouse(houseName)
+  const parts = streetParts(streetName)
+  const list = index.get(house)
+  if (!list?.length || !parts.stems.length) return null
+  const hits = list.filter((item) => streetsCompatible(item.parts, parts))
+  if (!hits.length) return null
+  if (hits.length === 1) return hits[0]
+  hits.sort((a, b) => {
+    const typeScore = (item) => (parts.type && item.parts.type === parts.type ? 1 : 0)
+    const stemScore = (item) => {
+      const shared = item.parts.stems.filter((stem) => parts.stems.includes(stem)).length
+      return shared * 2 - Math.abs(item.parts.stems.length - parts.stems.length)
+    }
+    return typeScore(b) - typeScore(a) || stemScore(b) - stemScore(a)
+  })
+  return hits[0]
 }
 
 async function main() {
@@ -242,12 +343,12 @@ async function main() {
     const houseName = tags['addr:housenumber']
     if (!streetName || !houseName) continue
     osmWithAddress += 1
-    const hit = index.get(`${normStreet(streetName)}\n${normHouse(houseName)}`)
+    const hit = lookupAddress(index, streetName, houseName)
     if (!hit) continue
     const ring = ringFromGeometry(element.geometry)
     if (!ring) continue
     const groups = [...hit.groups].sort((a, b) => a.localeCompare(b, 'uk', { numeric: true }))
-    matchedKeys.add(`${normStreet(streetName)}\n${normHouse(houseName)}`)
+    matchedKeys.add(`${normStreet(hit.street)}\n${normHouse(houseName)}`)
     for (const group of groups) onMap.set(group, (onMap.get(group) || 0) + 1)
     features.push({
       type: 'Feature',

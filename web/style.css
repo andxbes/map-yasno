@@ -198,6 +198,13 @@ h1 {
   font-weight: 700;
 }
 
+.twin {
+  margin-left: 6px;
+  font-weight: 500;
+  font-size: 12px;
+  color: var(--muted);
+}
+
 .count {
   grid-area: count;
   color: var(--muted);

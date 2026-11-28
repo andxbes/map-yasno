@@ -19,6 +19,38 @@ let filterOn = true
 let followNow = true
 let selectedMinute = 0
 
+/** Same address set on the map → paired queues (дві лінії), e.g. 6.1 ↔ 16.1. */
+function buildTwins() {
+  const sets = new Map(city.groups.map((group) => [group.id, new Set()]))
+  for (const [index, feature] of city.features.entries()) {
+    for (const id of groupIds(feature.properties.groups)) {
+      sets.get(id)?.add(index)
+    }
+  }
+  const twins = new Map()
+  const ids = city.groups.map((group) => group.id)
+  for (let i = 0; i < ids.length; i += 1) {
+    for (let j = i + 1; j < ids.length; j += 1) {
+      const left = sets.get(ids[i])
+      const right = sets.get(ids[j])
+      if (!left?.size || left.size !== right.size) continue
+      let same = true
+      for (const key of left) {
+        if (!right.has(key)) {
+          same = false
+          break
+        }
+      }
+      if (!same) continue
+      twins.set(ids[i], ids[j])
+      twins.set(ids[j], ids[i])
+    }
+  }
+  return twins
+}
+
+const twins = buildTwins()
+
 const summary = document.querySelector('#summary')
 const list = document.querySelector('#groups')
 const horizon = document.querySelector('#horizon')
@@ -120,13 +152,21 @@ function renderList() {
   const minute = targetMinute()
   list.innerHTML = city.groups
     .map((group) => {
+      const onMap = group.onMap || 0
       const active = selected.has(group.id) ? ' active' : ''
-      const empty = group.houses ? '' : ' empty'
+      const empty = onMap ? '' : ' empty'
       const off = filterOn && statusAt(group.id, minute) !== 'yes' ? ' off' : ''
-      return `<li><button type="button" class="group${active}${empty}${off}" data-group="${group.id}" title="${group.id}">
+      const twin = twins.get(group.id)
+      const twinNote = twin ? ` · ті самі адреси що ${groupLabel(twin)}` : ''
+      const countTitle = onMap
+        ? `${onMap.toLocaleString('uk')} на карті з ${group.houses.toLocaleString('uk')} адрес ДТЕК${twinNote}`
+        : `${group.houses.toLocaleString('uk')} адрес ДТЕК, на карті 0${twinNote}`
+      return `<li><button type="button" class="group${active}${empty}${off}" data-group="${group.id}" title="${group.id}${twinNote}">
         <span class="swatch" style="background:${group.color}"></span>
-        <span class="name">${groupLabel(group.id)}</span>
-        <span class="count">${group.houses.toLocaleString('uk')}</span>
+        <span class="name">${groupLabel(group.id)}${
+          twin ? `<span class="twin">↔ ${groupLabel(twin)}</span>` : ''
+        }</span>
+        <span class="count" title="${countTitle}">${onMap.toLocaleString('uk')}</span>
         ${paintBar(group)}
       </button></li>`
     })
@@ -183,6 +223,10 @@ const map = new maplibregl.Map({
 map.addControl(new maplibregl.NavigationControl(), 'top-right')
 
 function matchColor() {
+  if (selected.size === 1) {
+    const id = [...selected][0]
+    return groupById.get(id)?.color || '#a8a29e'
+  }
   const expr = ['match', ['get', 'group']]
   for (const group of city.groups) expr.push(group.id, group.color)
   expr.push('#a8a29e')
@@ -196,10 +240,20 @@ function lightFilter() {
   return dark.map((id) => ['==', ['index-of', `|${id}|`, wrapped], -1])
 }
 
+function selectedFilter() {
+  if (!selected.size) return null
+  const wrapped = ['concat', '|', ['get', 'groups'], '|']
+  return [
+    'any',
+    ...[...selected].map((id) => ['>=', ['index-of', `|${id}|`, wrapped], 0]),
+  ]
+}
+
 function applyFilter() {
   if (!map.getLayer('buildings')) return
   const filters = ['all']
-  if (selected.size) filters.push(['in', ['get', 'group'], ['literal', [...selected]]])
+  const byGroup = selectedFilter()
+  if (byGroup) filters.push(byGroup)
   if (query) {
     filters.push([
       'any',
@@ -211,6 +265,24 @@ function applyFilter() {
   const filter = filters.length > 1 ? filters : null
   map.setFilter('buildings', filter)
   map.setFilter('buildings-line', filter)
+}
+
+function featuresForSelected() {
+  if (!selected.size) return city.features
+  return city.features.filter((feature) =>
+    groupIds(feature.properties.groups).some((id) => selected.has(id)),
+  )
+}
+
+function fitToSelected() {
+  if (!selected.size) return
+  const features = featuresForSelected()
+  if (!features.length) return
+  const bounds = new maplibregl.LngLatBounds()
+  for (const feature of features) {
+    for (const point of feature.geometry.coordinates[0]) bounds.extend(point)
+  }
+  if (!bounds.isEmpty()) map.fitBounds(bounds, { padding: 48, maxZoom: 15 })
 }
 
 map.on('style.load', () => {
@@ -302,6 +374,7 @@ list.addEventListener('click', (event) => {
   else selected.add(id)
   renderList()
   paintBuildings()
+  fitToSelected()
 })
 
 document.querySelector('#show-all').addEventListener('click', () => {
