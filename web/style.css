@@ -156,7 +156,7 @@ h1 {
 .bar {
   grid-area: bar;
   display: grid;
-  grid-template-columns: repeat(24, 1fr);
+  grid-template-columns: repeat(48, 1fr);
   height: 8px;
   overflow: hidden;
   border-radius: 99px;

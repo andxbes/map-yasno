@@ -39,11 +39,6 @@ function nowMinute() {
   return hour * 60 + minute
 }
 
-function hourStatus(group, hour) {
-  const minute = hour * 60 + 30
-  return statusAt(group.id, minute)
-}
-
 function clockLabel(minute) {
   const hour = Math.floor(minute / 60)
   const rest = minute % 60
@@ -91,10 +86,10 @@ function hasLight(groups, minute) {
 }
 
 function paintBar(group) {
-  const mark = horizonHours == null ? -1 : Math.floor(targetMinute() / 60)
-  return `<span class="bar">${Array.from({ length: 24 }, (_, hour) => {
-    const status = hourStatus(group, hour)
-    const marked = hour === mark ? ' mark' : ''
+  const markHalf = horizonHours == null ? -1 : Math.floor(targetMinute() / 30)
+  return `<span class="bar">${Array.from({ length: 48 }, (_, half) => {
+    const status = statusAt(group.id, half * 30)
+    const marked = half === markHalf ? ' mark' : ''
     return `<i class="${status || ''}${marked}"></i>`
   }).join('')}</span>`
 }
