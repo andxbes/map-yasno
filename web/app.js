@@ -4,6 +4,9 @@ const STATUS = {
   maybe: 'Можливе відключення',
 }
 
+const STEP_MIN = 10
+const DAY_STEPS = (24 * 60) / STEP_MIN
+
 const city = await fetch('/city.json').then((res) => {
   if (!res.ok) throw new Error('city.json')
   return res.json()
@@ -11,15 +14,23 @@ const city = await fetch('/city.json').then((res) => {
 
 const groupById = new Map(city.groups.map((group) => [group.id, group]))
 const selected = new Set()
-let mode = 'group'
 let query = ''
-let horizonHours = null
+let filterOn = true
+let followNow = true
+let selectedMinute = 0
 
 const summary = document.querySelector('#summary')
 const list = document.querySelector('#groups')
 const horizon = document.querySelector('#horizon')
+const horizonOn = document.querySelector('#horizon-on')
+const horizonClock = document.querySelector('#horizon-clock')
+const horizonRel = document.querySelector('#horizon-rel')
 const baseSummary = `${city.matchedBuildings.toLocaleString('uk')} будинків на карті з ${city.dtekHouses.toLocaleString('uk')} адрес ДТЕК. Графік ${city.today || ''}.`
-summary.textContent = baseSummary
+
+horizon.min = '0'
+horizon.max = String(DAY_STEPS - 1)
+horizon.step = '1'
+horizonOn.checked = filterOn
 
 function statusAt(groupId, minute) {
   const slots = groupById.get(groupId)?.slots || []
@@ -39,40 +50,47 @@ function nowMinute() {
   return hour * 60 + minute
 }
 
+function snapMinute(minute) {
+  const capped = Math.min(24 * 60 - 1, Math.max(0, minute))
+  return Math.min(DAY_STEPS - 1, Math.floor(capped / STEP_MIN)) * STEP_MIN
+}
+
 function clockLabel(minute) {
   const hour = Math.floor(minute / 60)
   const rest = minute % 60
   return `${String(hour).padStart(2, '0')}:${String(rest).padStart(2, '0')}`
 }
 
-function hoursAheadLabel(hours) {
-  if (hours === 0) return 'Зараз'
-  const mod10 = hours % 10
-  const mod100 = hours % 100
-  let word = 'годин'
-  if (mod10 === 1 && mod100 !== 11) word = 'годину'
-  else if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) word = 'години'
-  return `Через ${hours} ${word}`
+function relativeLabel(selected, now) {
+  const diff = snapMinute(selected) - snapMinute(now)
+  if (diff === 0) return 'зараз'
+  const abs = Math.abs(diff)
+  const hours = Math.floor(abs / 60)
+  const mins = abs % 60
+  const parts = []
+  if (hours) {
+    const mod10 = hours % 10
+    const mod100 = hours % 100
+    let word = 'годин'
+    if (mod10 === 1 && mod100 !== 11) word = 'годину'
+    else if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) word = 'години'
+    parts.push(`${hours} ${word}`)
+  }
+  if (mins) parts.push(`${mins} хв`)
+  const body = parts.join(' ')
+  return diff > 0 ? `через ${body}` : `${body} тому`
 }
 
 function targetMinute() {
-  const minute = nowMinute() + (horizonHours || 0) * 60
-  return Math.min(minute, 24 * 60 - 1)
+  return followNow ? nowMinute() : selectedMinute
 }
 
-function fillHorizon() {
-  const previous = horizon.value
-  const minute = nowMinute()
-  const options = ['<option value="">Без фільтра</option>']
-  for (let hours = 0; hours <= 24; hours += 1) {
-    const at = minute + hours * 60
-    if (at >= 24 * 60) break
-    options.push(`<option value="${hours}">${hoursAheadLabel(hours)} · ${clockLabel(at)}</option>`)
-  }
-  horizon.innerHTML = options.join('')
-  const stillThere = [...horizon.options].some((option) => option.value === previous)
-  horizon.value = stillThere ? previous : ''
-  if (!stillThere) horizonHours = null
+function syncHorizonControls() {
+  const sliderMinute = snapMinute(targetMinute())
+  horizon.value = String(sliderMinute / STEP_MIN)
+  horizonClock.textContent = clockLabel(targetMinute())
+  horizonRel.textContent = relativeLabel(targetMinute(), nowMinute())
+  horizon.classList.toggle('live', followNow)
 }
 
 function groupIds(value) {
@@ -86,7 +104,7 @@ function hasLight(groups, minute) {
 }
 
 function paintBar(group) {
-  const markHalf = horizonHours == null ? -1 : Math.floor(targetMinute() / 30)
+  const markHalf = Math.floor(targetMinute() / 30)
   return `<span class="bar">${Array.from({ length: 48 }, (_, half) => {
     const status = statusAt(group.id, half * 30)
     const marked = half === markHalf ? ' mark' : ''
@@ -95,11 +113,12 @@ function paintBar(group) {
 }
 
 function renderList() {
+  const minute = targetMinute()
   list.innerHTML = city.groups
     .map((group) => {
       const active = selected.has(group.id) ? ' active' : ''
       const empty = group.houses ? '' : ' empty'
-      const off = horizonHours != null && statusAt(group.id, targetMinute()) !== 'yes' ? ' off' : ''
+      const off = filterOn && statusAt(group.id, minute) !== 'yes' ? ' off' : ''
       return `<li><button type="button" class="group${active}${empty}${off}" data-group="${group.id}">
         <span class="swatch" style="background:${group.color}"></span>
         <span class="name">${group.id}</span>
@@ -111,18 +130,45 @@ function renderList() {
 }
 
 function refreshSummary() {
-  if (horizonHours == null) {
-    summary.textContent = baseSummary
+  const minute = targetMinute()
+  if (!filterOn) {
+    summary.textContent = `${baseSummary} Час на графіку ${clockLabel(minute)}${followNow ? ' (зараз)' : ''}.`
     return
   }
-  const minute = targetMinute()
   const shown = city.features.filter((feature) => hasLight(groupIds(feature.properties.groups), minute)).length
-  const when = horizonHours === 0 ? 'зараз' : hoursAheadLabel(horizonHours).toLowerCase()
+  const when = followNow ? 'зараз' : relativeLabel(minute, nowMinute())
   summary.textContent = `Світло ${when}, о ${clockLabel(minute)}. На карті ${shown.toLocaleString('uk')} будинків.`
 }
 
-fillHorizon()
+function paintBuildings() {
+  if (!map.getLayer('buildings')) return
+  map.setPaintProperty('buildings', 'fill-color', matchColor())
+  applyFilter()
+}
+
+function refreshView() {
+  syncHorizonControls()
+  renderList()
+  refreshSummary()
+  paintBuildings()
+}
+
+function setSelectedMinute(minute, { follow } = {}) {
+  selectedMinute = snapMinute(minute)
+  followNow = follow ?? false
+  refreshView()
+}
+
+function jumpToNow() {
+  selectedMinute = snapMinute(nowMinute())
+  followNow = true
+  refreshView()
+}
+
+selectedMinute = snapMinute(nowMinute())
+syncHorizonControls()
 renderList()
+refreshSummary()
 
 const map = new maplibregl.Map({
   container: 'map',
@@ -133,18 +179,6 @@ const map = new maplibregl.Map({
 map.addControl(new maplibregl.NavigationControl(), 'top-right')
 
 function matchColor() {
-  if (horizonHours != null) return '#2d6a4f'
-  if (mode === 'now') {
-    const minute = nowMinute()
-    const expr = ['match', ['get', 'group']]
-    for (const group of city.groups) {
-      const status = statusAt(group.id, minute)
-      const color = status === 'yes' ? '#2d6a4f' : status === 'maybe' ? '#c2410c' : '#57534e'
-      expr.push(group.id, color)
-    }
-    expr.push('#a8a29e')
-    return expr
-  }
   const expr = ['match', ['get', 'group']]
   for (const group of city.groups) expr.push(group.id, group.color)
   expr.push('#a8a29e')
@@ -159,6 +193,7 @@ function lightFilter() {
 }
 
 function applyFilter() {
+  if (!map.getLayer('buildings')) return
   const filters = ['all']
   if (selected.size) filters.push(['in', ['get', 'group'], ['literal', [...selected]]])
   if (query) {
@@ -168,16 +203,10 @@ function applyFilter() {
       ['>=', ['index-of', query, ['downcase', ['get', 'house']]], 0],
     ])
   }
-  if (horizonHours != null) filters.push(...lightFilter())
+  if (filterOn) filters.push(...lightFilter())
   const filter = filters.length > 1 ? filters : null
   map.setFilter('buildings', filter)
   map.setFilter('buildings-line', filter)
-}
-
-function paintBuildings() {
-  if (!map.getLayer('buildings')) return
-  map.setPaintProperty('buildings', 'fill-color', matchColor())
-  applyFilter()
 }
 
 map.on('style.load', () => {
@@ -224,7 +253,7 @@ map.on('style.load', () => {
       : String(props.groups || '')
           .split('|')
           .filter(Boolean)
-    const minute = horizonHours == null ? nowMinute() : targetMinute()
+    const minute = targetMinute()
     const status = statusAt(props.group, minute)
     const lines = groups
       .map((id) => {
@@ -248,26 +277,17 @@ map.on('style.load', () => {
   applyFilter()
 })
 
-document.querySelector('#mode-group').addEventListener('click', () => {
-  mode = 'group'
-  document.querySelector('#mode-group').classList.add('active')
-  document.querySelector('#mode-now').classList.remove('active')
-  paintBuildings()
+horizonOn.addEventListener('change', () => {
+  filterOn = horizonOn.checked
+  refreshView()
 })
 
-document.querySelector('#mode-now').addEventListener('click', () => {
-  mode = 'now'
-  document.querySelector('#mode-now').classList.add('active')
-  document.querySelector('#mode-group').classList.remove('active')
-  paintBuildings()
+horizon.addEventListener('input', () => {
+  setSelectedMinute(Number(horizon.value) * STEP_MIN, { follow: false })
 })
 
-horizon.addEventListener('change', () => {
-  horizonHours = horizon.value === '' ? null : Number(horizon.value)
-  fillHorizon()
-  renderList()
-  refreshSummary()
-  paintBuildings()
+horizonClock.addEventListener('click', () => {
+  jumpToNow()
 })
 
 list.addEventListener('click', (event) => {
@@ -283,15 +303,30 @@ list.addEventListener('click', (event) => {
 document.querySelector('#show-all').addEventListener('click', () => {
   selected.clear()
   query = ''
-  horizonHours = null
+  filterOn = true
+  horizonOn.checked = true
   document.querySelector('#search').value = ''
-  horizon.value = ''
-  renderList()
-  refreshSummary()
-  paintBuildings()
+  jumpToNow()
 })
 
 document.querySelector('#search').addEventListener('input', (event) => {
   query = event.target.value.trim().toLowerCase()
   if (map.getLayer('buildings')) applyFilter()
 })
+
+function tickClock() {
+  if (followNow) refreshView()
+  else {
+    horizonRel.textContent = relativeLabel(selectedMinute, nowMinute())
+  }
+}
+
+function armMinuteTimer() {
+  const delay = 60_000 - (Date.now() % 60_000) + 100
+  setTimeout(() => {
+    tickClock()
+    setInterval(tickClock, 60_000)
+  }, delay)
+}
+
+armMinuteTimer()

@@ -58,13 +58,13 @@ h1 {
   line-height: 1.4;
 }
 
-.modes, .tools {
+.tools {
   display: flex;
   gap: 8px;
   padding: 8px 16px;
 }
 
-.modes button, #show-all, .group {
+#show-all, .group {
   border: 1px solid var(--line);
   background: #fff;
   color: inherit;
@@ -73,17 +73,11 @@ h1 {
   cursor: pointer;
 }
 
-.modes button, #show-all {
+#show-all {
   padding: 6px 12px;
 }
 
-.modes button.active {
-  background: var(--ink);
-  color: #fff;
-  border-color: var(--ink);
-}
-
-#search, .horizon select {
+#search {
   flex: 1;
   min-width: 0;
   border: 1px solid var(--line);
@@ -97,13 +91,70 @@ h1 {
 .horizon {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 0 16px 4px;
+  gap: 8px;
+  padding: 4px 16px 10px;
   color: var(--muted);
   font-size: 12px;
 }
 
-.horizon select { width: 100%; }
+.horizon-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.horizon-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.horizon-toggle input {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--ink);
+}
+
+.horizon-clock {
+  border: 1px solid var(--line);
+  background: #fff;
+  color: var(--ink);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.horizon.live .horizon-clock {
+  border-color: var(--yes);
+  color: var(--yes);
+}
+
+#horizon {
+  width: 100%;
+  margin: 0;
+  accent-color: var(--ink);
+  cursor: pointer;
+}
+
+.horizon-meta {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: 8px;
+  align-items: center;
+}
+
+#horizon-rel {
+  text-align: center;
+  color: var(--ink);
+  font-weight: 600;
+}
 
 #groups {
   list-style: none;

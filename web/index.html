@@ -14,14 +14,31 @@
         <h1>Кам'янське</h1>
         <p id="summary" class="summary">Завантаження…</p>
       </header>
-      <div class="modes" role="group" aria-label="Режим кольору">
-        <button type="button" id="mode-group" class="active">Групи</button>
-        <button type="button" id="mode-now">Зараз</button>
+      <div class="horizon">
+        <div class="horizon-head">
+          <label class="horizon-toggle">
+            <input type="checkbox" id="horizon-on" checked />
+            <span>Де є світло</span>
+          </label>
+          <button type="button" id="horizon-clock" class="horizon-clock" title="До поточного часу">
+            —
+          </button>
+        </div>
+        <input
+          id="horizon"
+          type="range"
+          min="0"
+          max="143"
+          step="1"
+          value="0"
+          aria-label="Час на графіку, крок 10 хвилин"
+        />
+        <div class="horizon-meta">
+          <span>00:00</span>
+          <span id="horizon-rel">зараз</span>
+          <span>23:50</span>
+        </div>
       </div>
-      <label class="horizon" for="horizon">
-        <span>Де є світло</span>
-        <select id="horizon"></select>
-      </label>
       <div class="tools">
         <input id="search" type="search" placeholder="Вулиця або дім" autocomplete="off" />
         <button type="button" id="show-all">Усі</button>
