@@ -148,6 +148,16 @@ function paintBar(group) {
   }).join('')}</span>`
 }
 
+function lightHoursLabel(group) {
+  let minutes = 0
+  for (const slot of group.slots || []) {
+    if (slot.status === 'yes') minutes += Math.max(0, slot.end - slot.start)
+  }
+  const hours = minutes / 60
+  const text = Number.isInteger(hours) ? String(hours) : hours.toFixed(1).replace(/\.0$/, '')
+  return `${text} год світла`
+}
+
 function renderList() {
   const minute = targetMinute()
   list.innerHTML = city.groups
@@ -158,15 +168,19 @@ function renderList() {
       const off = filterOn && statusAt(group.id, minute) !== 'yes' ? ' off' : ''
       const twin = twins.get(group.id)
       const twinNote = twin ? ` · ті самі адреси що ${groupLabel(twin)}` : ''
+      const light = lightHoursLabel(group)
       const countTitle = onMap
-        ? `${onMap.toLocaleString('uk')} на карті з ${group.houses.toLocaleString('uk')} адрес ДТЕК${twinNote}`
-        : `${group.houses.toLocaleString('uk')} адрес ДТЕК, на карті 0${twinNote}`
-      return `<li><button type="button" class="group${active}${empty}${off}" data-group="${group.id}" title="${group.id}${twinNote}">
+        ? `${onMap.toLocaleString('uk')} на карті з ${group.houses.toLocaleString('uk')} адрес ДТЕК · ${light}${twinNote}`
+        : `${group.houses.toLocaleString('uk')} адрес ДТЕК, на карті 0 · ${light}${twinNote}`
+      return `<li><button type="button" class="group${active}${empty}${off}" data-group="${group.id}" title="${countTitle}">
         <span class="swatch" style="background:${group.color}"></span>
         <span class="name">${groupLabel(group.id)}${
           twin ? `<span class="twin">↔ ${groupLabel(twin)}</span>` : ''
         }</span>
-        <span class="count" title="${countTitle}">${onMap.toLocaleString('uk')}</span>
+        <span class="meta">
+          <span class="light">${light}</span>
+          <span class="count">${group.houses.toLocaleString('uk')}</span>
+        </span>
         ${paintBar(group)}
       </button></li>`
     })

@@ -166,7 +166,7 @@ h1 {
 .group {
   display: grid;
   grid-template-columns: 14px 1fr auto;
-  grid-template-areas: "swatch name count" "bar bar bar";
+  grid-template-areas: "swatch name meta" "bar bar bar";
   gap: 4px 8px;
   width: 100%;
   margin: 6px 0;
@@ -205,10 +205,23 @@ h1 {
   color: var(--muted);
 }
 
-.count {
-  grid-area: count;
+.meta {
+  grid-area: meta;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
   color: var(--muted);
   font-size: 12px;
+  line-height: 1.2;
+}
+
+.light {
+  font-variant-numeric: tabular-nums;
+}
+
+.count {
+  font-variant-numeric: tabular-nums;
 }
 
 .bar {
