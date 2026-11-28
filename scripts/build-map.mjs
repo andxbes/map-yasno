@@ -6,13 +6,17 @@
  *   node scripts/build-map.mjs --osm=data/osm-kamianske.json --dump=data/dtek-dnem.json
  *
  * OSM file is Overpass JSON (`out geom`) for ways with addr:housenumber.
+ * If it is missing, the script downloads Kamianske buildings first.
  */
 
-import { readFile, writeFile } from 'node:fs/promises'
+import { access, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const OVERPASS = 'https://overpass-api.de/api/interpreter'
+const KAMIANSKE_QUERY =
+  '[out:json][timeout:180];area(3602238215)->.a;(way["building"]["addr:housenumber"](area.a););out geom;'
 
 const PALETTE = [
   '#d62828',
@@ -107,6 +111,43 @@ function ringFromGeometry(geometry) {
   return ring
 }
 
+async function ensureOsm(osmPath) {
+  try {
+    await access(osmPath)
+    return
+  } catch {
+    // file is not there yet
+  }
+  await mkdir(path.dirname(osmPath), { recursive: true })
+  console.log(`osm: downloading Kamianske buildings → ${path.relative(ROOT, osmPath)}`)
+  const response = await fetch(OVERPASS, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+      'User-Agent': 'map-yasno/0.1 (local map build)',
+    },
+    body: new URLSearchParams({ data: KAMIANSKE_QUERY }),
+    signal: AbortSignal.timeout(200_000),
+  })
+  const text = await response.text()
+  if (!response.ok) {
+    throw new Error(`Overpass HTTP ${response.status}: ${text.slice(0, 180)}`)
+  }
+  let parsed
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    throw new Error(`Overpass did not return JSON: ${text.slice(0, 180)}`)
+  }
+  if (!Array.isArray(parsed.elements) || parsed.elements.length === 0) {
+    throw new Error(parsed.remark || 'Overpass returned no buildings')
+  }
+  const partial = `${osmPath}.part`
+  await writeFile(partial, text)
+  await rename(partial, osmPath)
+  console.log(`osm: wrote ${parsed.elements.length} buildings`)
+}
+
 function indexAddresses(addresses) {
   const index = new Map()
   for (const row of addresses) {
@@ -135,6 +176,7 @@ async function main() {
   const osmPath = path.resolve(ROOT, arg('osm', 'data/osm-kamianske.json'))
   const outPath = path.resolve(ROOT, arg('out', 'data/map-kamianske.json'))
 
+  await ensureOsm(osmPath)
   const dump = JSON.parse(await readFile(dumpPath, 'utf8'))
   const osm = JSON.parse(await readFile(osmPath, 'utf8'))
   const index = indexAddresses(dump.addresses || [])
