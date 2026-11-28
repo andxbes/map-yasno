@@ -14,9 +14,79 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const OVERPASS = 'https://overpass-api.de/api/interpreter'
+const OVERPASS_ENDPOINTS = [
+  'https://overpass-api.de/api/interpreter',
+  'https://lz4.overpass-api.de/api/interpreter',
+  'https://z.overpass-api.de/api/interpreter',
+  'https://overpass.kumi.systems/api/interpreter',
+]
 const KAMIANSKE_QUERY =
   '[out:json][timeout:180];area(3602238215)->.a;(way["building"]["addr:housenumber"](area.a););out geom;'
+const OVERPASS_RETRIES = 4
+const OVERPASS_RETRY_STATUSES = new Set([429, 502, 503, 504])
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+async function fetchOverpass(query) {
+  const body = new URLSearchParams({ data: query })
+  let lastError
+  for (let attempt = 0; attempt < OVERPASS_RETRIES; attempt += 1) {
+    const endpoint = OVERPASS_ENDPOINTS[attempt % OVERPASS_ENDPOINTS.length]
+    const host = new URL(endpoint).host
+    if (attempt > 0) {
+      const delayMs = Math.min(60_000, 2_000 * 2 ** (attempt - 1))
+      console.log(`osm: retry ${attempt}/${OVERPASS_RETRIES - 1} via ${host} in ${delayMs}ms`)
+      await sleep(delayMs)
+    } else {
+      console.log(`osm: querying ${host}`)
+    }
+    try {
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+          'User-Agent': 'map-yasno/0.1 (local map build)',
+        },
+        body,
+        signal: AbortSignal.timeout(200_000),
+      })
+      const text = await response.text()
+      if (!response.ok) {
+        const snippet = text.replace(/\s+/g, ' ').slice(0, 160)
+        const error = new Error(`Overpass HTTP ${response.status} (${host}): ${snippet}`)
+        error.status = response.status
+        if (!OVERPASS_RETRY_STATUSES.has(response.status)) throw error
+        lastError = error
+        console.warn(`osm: ${error.message}`)
+        continue
+      }
+      let parsed
+      try {
+        parsed = JSON.parse(text)
+      } catch {
+        throw new Error(`Overpass did not return JSON (${host}): ${text.slice(0, 160)}`)
+      }
+      if (!Array.isArray(parsed.elements) || parsed.elements.length === 0) {
+        throw new Error(parsed.remark || `Overpass returned no buildings (${host})`)
+      }
+      return { text, parsed, host }
+    } catch (error) {
+      lastError = error
+      const retryable =
+        error.status == null ||
+        OVERPASS_RETRY_STATUSES.has(error.status) ||
+        error.name === 'TimeoutError' ||
+        error.name === 'AbortError' ||
+        error.code === 'ECONNRESET' ||
+        error.code === 'ETIMEDOUT'
+      console.warn(`osm: ${error.message || error}`)
+      if (!retryable) throw error
+    }
+  }
+  throw lastError || new Error('Overpass download failed')
+}
 
 const PALETTE = [
   '#d62828',
@@ -120,32 +190,11 @@ async function ensureOsm(osmPath) {
   }
   await mkdir(path.dirname(osmPath), { recursive: true })
   console.log(`osm: downloading Kamianske buildings → ${path.relative(ROOT, osmPath)}`)
-  const response = await fetch(OVERPASS, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
-      'User-Agent': 'map-yasno/0.1 (local map build)',
-    },
-    body: new URLSearchParams({ data: KAMIANSKE_QUERY }),
-    signal: AbortSignal.timeout(200_000),
-  })
-  const text = await response.text()
-  if (!response.ok) {
-    throw new Error(`Overpass HTTP ${response.status}: ${text.slice(0, 180)}`)
-  }
-  let parsed
-  try {
-    parsed = JSON.parse(text)
-  } catch {
-    throw new Error(`Overpass did not return JSON: ${text.slice(0, 180)}`)
-  }
-  if (!Array.isArray(parsed.elements) || parsed.elements.length === 0) {
-    throw new Error(parsed.remark || 'Overpass returned no buildings')
-  }
+  const { text, parsed, host } = await fetchOverpass(KAMIANSKE_QUERY)
   const partial = `${osmPath}.part`
   await writeFile(partial, text)
   await rename(partial, osmPath)
-  console.log(`osm: wrote ${parsed.elements.length} buildings`)
+  console.log(`osm: wrote ${parsed.elements.length} buildings from ${host}`)
 }
 
 function indexAddresses(addresses) {
