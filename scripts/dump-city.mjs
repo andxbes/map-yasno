@@ -142,6 +142,43 @@ function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms))
 }
 
+/** One live line in a TTY (`\r` + clear-to-end). Piped logs stay on newlines. */
+let statusActive = false
+
+function writeStatus(line) {
+  if (!process.stdout.isTTY) return
+  const cols = Math.max(40, (process.stdout.columns || 120) - 1)
+  const text = line.length > cols ? `${line.slice(0, cols - 1)}…` : line
+  process.stdout.write(`\r\x1b[K${text}`)
+  statusActive = true
+}
+
+function clearStatus() {
+  if (!statusActive || !process.stdout.isTTY) return
+  process.stdout.write('\r\x1b[K')
+  statusActive = false
+}
+
+function finishStatus(line) {
+  if (process.stdout.isTTY && statusActive) {
+    process.stdout.write(`\r\x1b[K${line}\n`)
+    statusActive = false
+    return
+  }
+  console.log(line)
+}
+
+function statusWarn(msg) {
+  clearStatus()
+  console.warn(msg)
+}
+
+function countHouses(state) {
+  let n = 0
+  for (const list of Object.values(state.housesByStreet)) n += list.length
+  return n
+}
+
 function checkpointPath(meta) {
   return path.join(
     DATA_DIR,
@@ -278,6 +315,7 @@ async function dumpStreets(state, client, opts) {
   let processed = 0
   while (queue.length) {
     if (opts.maxStreetQueries && state.stats.streetQueries >= opts.maxStreetQueries) {
+      clearStatus()
       console.log('streets: maxStreetQueries reached, stopping early')
       break
     }
@@ -286,6 +324,11 @@ async function dumpStreets(state, client, opts) {
     if (done.has(q)) continue
     done.add(q)
     state.streetQueryDone = [...done]
+
+    const knownNow = Object.keys(state.streets).length
+    writeStatus(
+      `streets ${processed} queries · known=${knownNow} · queue=${queue.length} · q=${JSON.stringify(q)}`,
+    )
 
     let rows = []
     try {
@@ -297,7 +340,7 @@ async function dumpStreets(state, client, opts) {
       })
       state.stats.streetQueries += 1
     } catch (e) {
-      console.warn(`streets query=${JSON.stringify(q)} failed:`, e.message)
+      statusWarn(`streets query=${JSON.stringify(q)} failed: ${e.message}`)
       // keep going; do not mark as successful deepen
       done.delete(q)
       state.streetQueryDone = [...done]
@@ -316,22 +359,28 @@ async function dumpStreets(state, client, opts) {
     }
 
     processed += 1
+    const known = Object.keys(state.streets).length
+    writeStatus(
+      `streets ${processed} queries · known=${known} · queue=${queue.length} · q=${JSON.stringify(q)}`,
+    )
     if (processed % 50 === 0) {
       state.meta.updatedAt = new Date().toISOString()
       await saveCheckpoint(state)
-      console.log(
-        `streets: +${processed} queries this run, total streets=${Object.keys(state.streets).length}, queue=${queue.length}`,
-      )
+      if (!process.stdout.isTTY) {
+        console.log(
+          `streets: +${processed} queries this run, total streets=${known}, queue=${queue.length}`,
+        )
+      }
     }
   }
 
   state.streetQueryDone = [...done]
   state.meta.updatedAt = new Date().toISOString()
   await saveCheckpoint(state)
-  console.log(`streets done: ${Object.keys(state.streets).length}`)
+  finishStatus(`streets done: ${Object.keys(state.streets).length}`)
 }
 
-async function dumpHousesForStreet(state, client, streetId) {
+async function dumpHousesForStreet(state, client, streetId, onTick) {
   const { regionId, dsoId, cityId } = state.meta
   const found = new Map()
 
@@ -347,8 +396,14 @@ async function dumpHousesForStreet(state, client, streetId) {
     return Array.isArray(rows) ? rows : []
   }
 
+  const tick = (query, queueLen) => {
+    onTick?.({ found: found.size, query, queue: queueLen })
+  }
+
+  tick('', 0)
   const root = await fetchHouses('')
   for (const h of root) found.set(h.id, h)
+  tick('', 0)
 
   if (root.length >= PAGE_CAP) {
     const done = new Set([''])
@@ -358,11 +413,12 @@ async function dumpHousesForStreet(state, client, streetId) {
       const q = queue.shift()
       if (done.has(q)) continue
       done.add(q)
+      tick(q, queue.length)
       let rows = []
       try {
         rows = await fetchHouses(q)
       } catch (e) {
-        console.warn(`houses street=${streetId} query=${JSON.stringify(q)}:`, e.message)
+        statusWarn(`houses street=${streetId} query=${JSON.stringify(q)}: ${e.message}`)
         await sleep(client.delayMs * 2)
         continue
       }
@@ -370,6 +426,7 @@ async function dumpHousesForStreet(state, client, streetId) {
       if (rows.length >= PAGE_CAP && q.length < 8) {
         for (const ch of HOUSE_CHARS) queue.push(q + ch)
       }
+      tick(q, queue.length)
     }
   }
 
@@ -381,18 +438,38 @@ async function dumpHousesForStreet(state, client, streetId) {
 async function dumpHouses(state, client) {
   const done = new Set(state.housesDoneStreets.map(Number))
   const streetIds = Object.keys(state.streets).map(Number).sort((a, b) => a - b)
-  console.log(`houses: ${streetIds.length} streets, already done=${done.size}`)
+  const todo = streetIds.filter((id) => !done.has(id))
+  let housesBefore = countHouses(state)
+  console.log(
+    `houses: ${streetIds.length} streets, already done=${done.size}, todo=${todo.length}, houses=${housesBefore}`,
+  )
 
-  let i = 0
-  for (const streetId of streetIds) {
-    if (done.has(streetId)) continue
+  const render = (index, streetId, tick) => {
+    const name = state.streets[streetId]?.value ?? String(streetId)
+    const onStreet = tick?.found ?? 0
+    const total = housesBefore + onStreet
+    const scanning = tick
+      ? ` · q=${JSON.stringify(tick.query)} queue=${tick.queue} onStreet=${onStreet}`
+      : ''
+    writeStatus(
+      `houses ${index}/${streetIds.length} · ${name} · houses=${total}${scanning}`,
+    )
+  }
+
+  let i = done.size
+  for (const streetId of todo) {
     i += 1
+    render(i, streetId, { found: 0, query: '', queue: 0 })
     try {
-      await dumpHousesForStreet(state, client, streetId)
+      await dumpHousesForStreet(state, client, streetId, (tick) => {
+        render(i, streetId, tick)
+      })
       done.add(streetId)
       state.housesDoneStreets = [...done]
+      housesBefore = countHouses(state)
+      render(i, streetId, null)
     } catch (e) {
-      console.warn(`houses street=${streetId} failed:`, e.message)
+      statusWarn(`houses street=${streetId} failed: ${e.message}`)
       await sleep(client.delayMs * 3)
       continue
     }
@@ -400,15 +477,16 @@ async function dumpHouses(state, client) {
     if (i % 10 === 0) {
       state.meta.updatedAt = new Date().toISOString()
       await saveCheckpoint(state)
-      const houses = Object.values(state.housesByStreet).reduce((n, a) => n + a.length, 0)
-      console.log(`houses: processed +${i}, total houses≈${houses}`)
+      if (!process.stdout.isTTY) {
+        console.log(`houses: processed ${i}/${streetIds.length}, total houses≈${housesBefore}`)
+      }
     }
   }
 
   state.housesDoneStreets = [...done]
   state.meta.updatedAt = new Date().toISOString()
   await saveCheckpoint(state)
-  console.log('houses done')
+  finishStatus(`houses done: ${done.size}/${streetIds.length} streets, houses=${countHouses(state)}`)
 }
 
 async function dumpGroups(state, client) {
@@ -426,6 +504,10 @@ async function dumpGroups(state, client) {
   for (const { streetId, house } of jobs) {
     if (done.has(house.id)) continue
     i += 1
+    const streetName = state.streets[streetId]?.value ?? String(streetId)
+    writeStatus(
+      `groups ${done.size + 1}/${jobs.length} · ${streetName} ${house.value} · mapped=${Object.keys(state.groups).length}`,
+    )
     try {
       const g = await client.get('group', {
         regionId,
@@ -448,22 +530,28 @@ async function dumpGroups(state, client) {
       done.add(house.id)
       state.groupsDoneHouses = [...done]
     } catch (e) {
-      console.warn(`group house=${house.id}:`, e.message)
+      statusWarn(`group house=${house.id}: ${e.message}`)
       await sleep(client.delayMs * 3)
       continue
     }
 
+    const mapped = Object.keys(state.groups).length
+    writeStatus(
+      `groups ${done.size}/${jobs.length} · ${streetName} ${house.value} · mapped=${mapped}`,
+    )
     if (i % 25 === 0) {
       state.meta.updatedAt = new Date().toISOString()
       await saveCheckpoint(state)
-      console.log(`groups: +${i}, mapped=${Object.keys(state.groups).length}`)
+      if (!process.stdout.isTTY) {
+        console.log(`groups: +${i}, mapped=${mapped}`)
+      }
     }
   }
 
   state.groupsDoneHouses = [...done]
   state.meta.updatedAt = new Date().toISOString()
   await saveCheckpoint(state)
-  console.log('groups done')
+  finishStatus(`groups done: ${Object.keys(state.groups).length}/${jobs.length}`)
 }
 
 function buildExport(state) {
