@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="uk">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Кам'янське · групи ДТЕК</title>
+    <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" />
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <aside id="panel">
+      <header>
+        <p class="kicker">ДТЕК ДнЕМ</p>
+        <h1>Кам'янське</h1>
+        <p id="summary" class="summary">Завантаження…</p>
+      </header>
+      <div class="modes" role="group" aria-label="Режим кольору">
+        <button type="button" id="mode-group" class="active">Групи</button>
+        <button type="button" id="mode-now">Зараз</button>
+      </div>
+      <div class="tools">
+        <input id="search" type="search" placeholder="Вулиця або дім" autocomplete="off" />
+        <button type="button" id="show-all">Усі</button>
+      </div>
+      <ul id="groups"></ul>
+    </aside>
+    <main id="map"></main>
+    <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+    <script src="/app.js" type="module"></script>
+  </body>
+</html>
