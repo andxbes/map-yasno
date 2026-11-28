@@ -1,0 +1,47 @@
+# Yasno blackout public API
+# См. README.md — ограничения, архитектура карты, статус.
+# https://static.yasno.ua/dnipro/outages  (SPA, не JSON-дамп)
+@host = https://app.yasno.ua/api/blackout-service/public
+
+# regionId: 25 = Київ, 3 = Дніпропетровщина
+# dsoId: 902 = КЕМ (Київ), 301 = ДнЕМ, 303 = ЦЕК
+# cityId: 8 = м. Кам’янське (при regionId=3, dsoId=301)
+
+### Notifications / settings
+GET {{host}}/shutdowns/regions/3/dsos/301/settings
+Content-Type: application/json
+
+
+### Regions (hasCities, dsos)
+GET {{host}}/shutdowns/addresses/v2/regions
+Content-Type: application/json
+
+
+### Cities — полный список без query (~1075 для region 3)
+GET {{host}}/shutdowns/addresses/v2/cities?regionId=3&dsoId=301
+Content-Type: application/json
+
+
+### Cities — поиск по query
+GET {{host}}/shutdowns/addresses/v2/cities?regionId=3&query=%D0%9A%D0%90%D0%9C&dsoId=301
+Content-Type: application/json
+
+
+### Streets — query обязателен: мин. 3 символа, иначе []; макс. 20 результатов
+GET {{host}}/shutdowns/addresses/v2/streets?regionId=3&cityId=8&dsoId=301&query=дми
+Content-Type: application/json
+
+
+### Houses — пустой query часто отдаёт дома, но cap 20; при 20 дробить по цифрам
+GET {{host}}/shutdowns/addresses/v2/houses?regionId=3&cityId=8&streetId=2681&query=&dsoId=301
+Content-Type: application/json
+
+
+### Group по дому → {"group":13,"subgroup":1}  (= ключ графика "13.1")
+GET {{host}}/shutdowns/addresses/v2/group?regionId=3&cityId=8&streetId=2681&houseId=92780&dsoId=301
+Content-Type: application/json
+
+
+### Planned outages — график всех групп; slots: Definite | NotPlanned; start/end в минутах
+GET {{host}}/shutdowns/regions/3/dsos/301/planned-outages
+Content-Type: application/json

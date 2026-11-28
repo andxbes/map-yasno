@@ -1,0 +1,12 @@
+{
+  "name": "map-yasno",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dump:city": "node scripts/dump-city.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
