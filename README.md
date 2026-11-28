@@ -120,7 +120,13 @@ npm run dump:city -- --cityId=8 --phase=streets --maxStreetQueries=5
 
 # 5) Более полный обход улиц (медленно; сильнее нагрузка — увеличь delay)
 npm run dump:city -- --cityId=8 --seed=full --delayMs=500 --phase=streets
+
+# 6) Пересобрать улицы с нуля (если нашли мало — см. ниже про cap=20 и «вул.»)
+# Сначала останови текущий прогон (Ctrl+C), затем:
+npm run dump:city -- --cityId=8 --delayMs=400 --seed=smart --reset=streets --phase=streets
 ```
+
+> **Почему было ~90 / ~106 вместо ~600:** API отдаёт макс. 20 на запрос. Рабочая ветка — `вул. ` → `вул. а` → … (с пробелом после точки). Раньше скрипт углублял в `вул.а` без пробела и/или останавливался на `--maxStreetQueries`. На живом API для Кам’янського (`cityId=8`) полный обход `вул. `/`пров. `/`просп. `… даёт **~592 улицы**. После фикса: останови прогон → `--reset=streets` → снова `phase=streets` без `maxStreetQueries`.
 
 После успешного прогона для Кам’янського:
 
@@ -150,6 +156,7 @@ npm run dump:city -- --cityId=8 --delayMs=400 --seed=smart
 | `--seed=smart\|letters\|full` | насколько агрессивно искать улицы |
 | `--phase=…` | `streets` \| `houses` \| `groups` \| `export` \| `all` |
 | `--maxStreetQueries=N` | лимит для теста |
+| `--reset=streets\|houses\|groups\|all` | сбросить фазу в checkpoint (зависимые фазы тоже) |
 
 Формат `byGroup["13.1"].streets["2681"].houses[]` — дома уже разложены по группам.
 

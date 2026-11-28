@@ -26,41 +26,55 @@ const DATA_DIR = path.join(ROOT, 'data')
 const BASE =
   'https://app.yasno.ua/api/blackout-service/public/shutdowns/addresses/v2'
 
-/** Ukrainian letters + digits + a few punctuation chars that appear in names */
+/** Ukrainian letters + digits */
 const LETTERS = [...'абвгґдеєжзиіїйклмнопрстуфхцчшщьюя']
-const STREET_CHARS = [...LETTERS, ...'0123456789']
-const HOUSE_CHARS = [...'0123456789', ...LETTERS, '/', '-', 'а', 'б', 'в']
+const DIGITS = [...'0123456789']
+/**
+ * Chars appended when a page hits cap=20.
+ * Space and `.` FIRST — Yasno names look like «вул. Шевченка»;
+ * letter-first deepen (`вул.а`) almost never matches (`вул. а` does).
+ */
+const DEEPEN_CHARS = [
+  ' ',
+  '.',
+  '-',
+  '/',
+  ...LETTERS,
+  ...DIGITS,
+  "'",
+  'ʼ',
+]
+const STREET_CHARS = [...LETTERS, ...DIGITS]
+const HOUSE_CHARS = [...DIGITS, ...LETTERS, '/', '-', ' ']
 
-/** Type / common fragments (substring search, min 3 chars). */
+/**
+ * Smart seeds: prefer «тип. » — на Кам’янському один проход
+ * вул./пров./просп.… даёт ~590 улиц (~600 в городе).
+ */
 const SMART_SEEDS = [
+  'вул. ',
+  'пров. ',
+  'просп. ',
+  'пер. ',
+  'пл. ',
+  'бул. ',
+  'наб. ',
+  'туп. ',
+  'узв. ',
+  'майд. ',
+  'алея ',
+  'шосе ',
+  'вул.',
+  'пров.',
+  'просп.',
   'вул',
+  'пров',
+  'просп',
   'про',
   'пер',
   'пл.',
-  'пл ',
   'бул',
   'наб',
-  'туп',
-  'узв',
-  'май',
-  'але',
-  'шос',
-  'пров',
-  'пр.',
-  'пр ',
-  'доро',
-  'кіль',
-  'спус',
-  'вʼї',
-  "в'ї",
-  'микро',
-  'мікр',
-  'кварта',
-  'жилой',
-  'жил ',
-  'село',
-  'хуті',
-  'садо',
 ]
 
 const MIN_QUERY = 3
@@ -73,8 +87,9 @@ function parseArgs(argv) {
     cityId: null,
     delayMs: 400,
     phase: 'all', // streets | houses | groups | all | export
-    seed: 'smart', // smart | full
+    seed: 'smart', // smart | letters | full
     maxStreetQueries: 0, // 0 = unlimited
+    reset: null, // streets | houses | groups | all
   }
   for (const raw of argv) {
     if (!raw.startsWith('--')) continue
@@ -86,8 +101,41 @@ function parseArgs(argv) {
     else if (k === 'phase') out.phase = v
     else if (k === 'seed') out.seed = v
     else if (k === 'maxStreetQueries') out.maxStreetQueries = Number(v)
+    else if (k === 'reset') out.reset = v
   }
   return out
+}
+
+function applyReset(state, reset) {
+  if (!reset) return state
+  if (reset === 'all' || reset === 'streets') {
+    state.streets = {}
+    state.streetQueryDone = []
+    state.housesByStreet = {}
+    state.housesDoneStreets = []
+    state.groups = {}
+    state.groupsDoneHouses = []
+    state.stats.streetQueries = 0
+    state.stats.houseQueries = 0
+    state.stats.groupQueries = 0
+    console.log('reset: streets (+ houses/groups dependent)')
+  } else if (reset === 'houses') {
+    state.housesByStreet = {}
+    state.housesDoneStreets = []
+    state.groups = {}
+    state.groupsDoneHouses = []
+    state.stats.houseQueries = 0
+    state.stats.groupQueries = 0
+    console.log('reset: houses (+ groups dependent)')
+  } else if (reset === 'groups') {
+    state.groups = {}
+    state.groupsDoneHouses = []
+    state.stats.groupQueries = 0
+    console.log('reset: groups')
+  } else {
+    console.warn(`unknown --reset=${reset}, ignored`)
+  }
+  return state
 }
 
 function sleep(ms) {
@@ -264,7 +312,7 @@ async function dumpStreets(state, client, opts) {
     }
 
     if (rows.length >= PAGE_CAP) {
-      for (const ch of STREET_CHARS) enqueue(q + ch)
+      for (const ch of DEEPEN_CHARS) enqueue(q + ch)
     }
 
     processed += 1
@@ -517,6 +565,11 @@ async function main() {
 
   let state = (await loadCheckpoint(meta)) || emptyState(meta)
   state.meta = { ...state.meta, ...meta }
+  applyReset(state, opts.reset)
+  if (opts.reset) {
+    state.meta.updatedAt = new Date().toISOString()
+    await saveCheckpoint(state)
+  }
 
   const client = new RateLimitedClient(opts.delayMs, state.stats)
 
