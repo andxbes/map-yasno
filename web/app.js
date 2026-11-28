@@ -61,6 +61,10 @@ function clockLabel(minute) {
   return `${String(hour).padStart(2, '0')}:${String(rest).padStart(2, '0')}`
 }
 
+function groupLabel(id) {
+  return String(id || '').replace(/^GPV/i, '')
+}
+
 function relativeLabel(selected, now) {
   const diff = snapMinute(selected) - snapMinute(now)
   if (diff === 0) return 'зараз'
@@ -119,9 +123,9 @@ function renderList() {
       const active = selected.has(group.id) ? ' active' : ''
       const empty = group.houses ? '' : ' empty'
       const off = filterOn && statusAt(group.id, minute) !== 'yes' ? ' off' : ''
-      return `<li><button type="button" class="group${active}${empty}${off}" data-group="${group.id}">
+      return `<li><button type="button" class="group${active}${empty}${off}" data-group="${group.id}" title="${group.id}">
         <span class="swatch" style="background:${group.color}"></span>
-        <span class="name">${group.id}</span>
+        <span class="name">${groupLabel(group.id)}</span>
         <span class="count">${group.houses.toLocaleString('uk')}</span>
         ${paintBar(group)}
       </button></li>`
@@ -258,7 +262,7 @@ map.on('style.load', () => {
     const lines = groups
       .map((id) => {
         const item = groupById.get(id)
-        return `<div><b style="color:${item?.color || '#111'}">${id}</b> · ${STATUS[statusAt(id, minute)] || 'немає слота'}</div>`
+        return `<div><b style="color:${item?.color || '#111'}" title="${id}">${groupLabel(id)}</b> · ${STATUS[statusAt(id, minute)] || 'немає слота'}</div>`
       })
       .join('')
     new maplibregl.Popup({ closeButton: false, maxWidth: '280px' })
