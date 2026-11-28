@@ -164,6 +164,65 @@ npm run dump:city -- --cityId=8 --delayMs=400 --seed=smart
 
 ---
 
+## ДТЕК ДнЕМ (`scripts/dump-dtek.mjs`)
+
+Второй источник той же области: [dtek-dnem.com.ua/ua/shutdowns](https://www.dtek-dnem.com.ua/ua/shutdowns). Группы здесь не `13.1`, а `GPV13.1` / `GPV2.1`. С Yasno их нельзя смешивать: нумерация другая.
+
+Страница при загрузке уже содержит:
+
+- справочник населённых пунктов и улиц (~1100 городов, ~17k улиц);
+- сегодняшний график всех групп.
+
+Дома и привязка дома к группе приходят **одним POST на улицу** (`/ua/ajax`, `method=getHomeNum`). Отдельного запроса на каждый дом нет. На одной улице дома часто в разных группах — сектор карты всё равно по дому.
+
+Сайт закрыт Incapsula, прямой `fetch` из Node получает пустую страницу. Скрипт один раз открывает её в headless Chrome (`google-chrome-stable` или `CHROME_PATH`) и дальше ходит тем же запросом, что форма на сайте. Нужен Node 22+ (в проекте уже есть).
+
+### Примеры: м. Кам’янське
+
+В справочнике два написания города (`м. Кам’янське` и `м. Кам'янське`), вместе ~630 улиц. `--city` — подстрока без учёта регистра; апострофы `'` / `’` считаются одним символом. Без `--city` полный обход региона не стартует.
+
+```bash
+# адрес → группа + сегодняшний график, пауза 400ms
+npm run dump:dtek -- --city="м. Кам’янське" --delayMs=400
+
+# только обновить график (страница, без обхода домов)
+npm run dump:dtek -- --city="м. Кам’янське" --phase=schedule
+
+# пересобрать JSON из checkpoint
+npm run dump:dtek -- --phase=export
+
+# смоук: две улицы
+npm run dump:dtek -- --city="м. Кам’янське" --maxStreets=2 --delayMs=300
+
+# выкинуть уже собранные дома и пройти заново
+npm run dump:dtek -- --city="м. Кам’янське" --reset=houses --delayMs=400
+```
+
+Ctrl+C безопасен: прогресс в checkpoint, следующий запуск пропускает готовые улицы.
+
+| Файл | Назначение |
+|------|------------|
+| `data/checkpoint-dtek-dnem.json` | прогресс / resume |
+| `data/dtek-dnem.json` | результат |
+
+В JSON:
+
+- `addresses[]` — `city`, `street`, `house`, `group` (`GPV15.1`). Если дом на двух линиях, `groups` содержит обе и `multi: true`.
+- `byGroup` — те же дома, уже разложенные по группам (заготовка сектора).
+- `schedule.days["YYYY-MM-DD"][group].slots` — график на сегодня. `start` / `end` в минутах от полуночи, `status`: `yes` (свет есть), `no` (нет), `maybe`. Коды `first` / `second` / `mfirst` / `msecond` разложены на получасовые слоты. Расшифровка — в `legend`.
+
+#### Флаги
+
+| Флаг | Смысл |
+|------|--------|
+| `--city` | подстрока города; обязателен для `houses` и `all` |
+| `--delayMs` | пауза перед каждым POST улицы (default `400`) |
+| `--phase=…` | `houses` \| `schedule` \| `export` \| `all` |
+| `--maxStreets=N` | лимит улиц для теста |
+| `--reset=houses\|all` | сбросить дома в checkpoint |
+
+---
+
 ## Как красить на карте и «секции»
 
 1. **Единица отрисовки — дом (полигон OSM)**, свойство `group: "13.1"`.
@@ -188,7 +247,8 @@ npm run dump:city -- --cityId=8 --delayMs=400 --seed=smart
 |-----------|--------|
 | Исследование публичного Yasno API | сделано |
 | Скрипт дампа streets/houses/groups → JSON | `scripts/dump-city.mjs` |
-| Join Yasno ↔ OSM (GeoJSON зданий) | не начат |
+| Дамп ДТЕК ДнЕМ: адрес → `GPV…` + график на сегодня | `scripts/dump-dtek.mjs` |
+| Join адрес ↔ OSM (GeoJSON зданий) | не начат |
 | React + MapLibre UI | не начат |
 | Подсветка по слотам `Definite` / `NotPlanned` | не начат |
 

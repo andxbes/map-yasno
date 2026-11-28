@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dump:city": "node scripts/dump-city.mjs"
+    "dump:city": "node scripts/dump-city.mjs",
+    "dump:dtek": "node scripts/dump-dtek.mjs"
   },
   "engines": {
     "node": ">=18"
