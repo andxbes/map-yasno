@@ -57,7 +57,12 @@ let selectedMinute = 0
 let twins = new Map()
 let mapReady = false
 
-const baseSummary = `${city.matchedBuildings.toLocaleString('uk')} будинків на карті з ${city.dtekHouses.toLocaleString('uk')} адрес ДТЕК. Графік ${city.today || ''}.`
+const streetFeatures = Array.isArray(city.streets) ? city.streets : []
+const baseSummary = `${city.matchedBuildings.toLocaleString('uk')} будинків` +
+  (city.matchedStreets
+    ? ` · ${city.matchedStreets.toLocaleString('uk')} вулиць`
+    : '') +
+  ` на карті з ${city.dtekHouses.toLocaleString('uk')} адрес ДТЕК. Графік ${city.today || ''}.`
 
 function fillPlaceSelects() {
   const html = places
@@ -325,8 +330,12 @@ function refreshSummary() {
 }
 
 function paintBuildings() {
-  if (!map.getLayer('buildings')) return
-  map.setPaintProperty('buildings', 'fill-color', matchColor())
+  if (map.getLayer('buildings')) {
+    map.setPaintProperty('buildings', 'fill-color', matchColor())
+  }
+  if (map.getLayer('streets')) {
+    map.setPaintProperty('streets', 'fill-color', matchColor())
+  }
   applyFilter()
 }
 
@@ -415,40 +424,96 @@ function selectedFilter() {
   ]
 }
 
-function applyFilter() {
-  if (!map.getLayer('buildings')) return
+function layerFilter({ includeHouse = true } = {}) {
   const filters = ['all']
   const byGroup = selectedFilter()
   if (byGroup) filters.push(byGroup)
   if (query) {
-    filters.push([
-      'any',
-      ['>=', ['index-of', query, ['downcase', ['get', 'street']]], 0],
-      ['>=', ['index-of', query, ['downcase', ['get', 'house']]], 0],
-    ])
+    const parts = [['>=', ['index-of', query, ['downcase', ['get', 'street']]], 0]]
+    if (includeHouse) {
+      parts.push(['>=', ['index-of', query, ['downcase', ['to-string', ['get', 'house']]]], 0])
+    }
+    filters.push(['any', ...parts])
   }
   if (filterOn) filters.push(...lightFilter())
-  const filter = filters.length > 1 ? filters : null
-  map.setFilter('buildings', filter)
-  map.setFilter('buildings-line', filter)
+  return filters.length > 1 ? filters : null
 }
 
-function featuresForSelected() {
-  if (!selected.size) return city.features
-  return city.features.filter((feature) =>
-    groupIds(feature.properties.groups).some((id) => selected.has(id)),
-  )
+function applyFilter() {
+  const buildingFilter = layerFilter({ includeHouse: true })
+  const streetFilter = layerFilter({ includeHouse: false })
+  if (map.getLayer('buildings')) {
+    map.setFilter('buildings', buildingFilter)
+    map.setFilter('buildings-line', buildingFilter)
+  }
+  if (map.getLayer('streets')) map.setFilter('streets', streetFilter)
+  if (map.getLayer('streets-outline')) map.setFilter('streets-outline', streetFilter)
 }
 
+function featuresForSelected({ placeId = null } = {}) {
+  const pool = [...city.features, ...streetFeatures]
+  return pool.filter((feature) => {
+    if (placeId && feature.properties.placeId !== placeId) return false
+    if (!selected.size) return true
+    return groupIds(feature.properties.groups).some((id) => selected.has(id))
+  })
+}
+
+function extendBounds(bounds, geometry) {
+  if (!geometry) return
+  if (geometry.type === 'Polygon' || geometry.type === 'MultiPolygon') {
+    const rings =
+      geometry.type === 'Polygon'
+        ? [geometry.coordinates[0] || []]
+        : (geometry.coordinates || []).map((poly) => poly[0] || [])
+    for (const ring of rings) {
+      for (const point of ring) bounds.extend(point)
+    }
+  } else if (geometry.type === 'LineString') {
+    for (const point of geometry.coordinates || []) bounds.extend(point)
+  }
+}
+
+/** Fit only within the currently selected settlement — never jump to another city. */
 function fitToSelected() {
   if (!selected.size) return
-  const features = featuresForSelected()
+  const features = featuresForSelected({ placeId: activePlaceId })
   if (!features.length) return
   const bounds = new maplibregl.LngLatBounds()
-  for (const feature of features) {
-    for (const point of feature.geometry.coordinates[0]) bounds.extend(point)
-  }
+  for (const feature of features) extendBounds(bounds, feature.geometry)
   if (!bounds.isEmpty()) map.fitBounds(bounds, { padding: 48, maxZoom: 15 })
+}
+
+function showFeaturePopup(feature, lngLat) {
+  const props = feature.properties
+  const groups = Array.isArray(props.groups)
+    ? props.groups
+    : String(props.groups || '')
+        .split('|')
+        .filter(Boolean)
+  const minute = targetMinute()
+  const cityLine = props.city ? `<div class="sub">${props.city}</div>` : ''
+  const title =
+    props.kind === 'street' || !props.house
+      ? props.street
+      : `${props.street}, ${props.house}`
+  const lines = groups
+    .map((id) => {
+      const item = groupById.get(id)
+      return `<div><b style="color:${item?.color || '#111'}" title="${id}">${groupLabel(id)}</b> · ${STATUS[statusAt(id, minute)] || 'немає слота'}</div>`
+    })
+    .join('')
+  const extra =
+    props.kind === 'street' && props.houses
+      ? ` · ${Number(props.houses).toLocaleString('uk')} адрес ДТЕК`
+      : ''
+  const multiNote = groups.length > 1 ? ' · кілька груп' : ''
+  new maplibregl.Popup({ closeButton: false, maxWidth: '280px' })
+    .setLngLat(lngLat)
+    .setHTML(
+      `<div class="popup"><b>${title}</b>${cityLine}<div>${lines}</div><div class="sub">${clockLabel(minute)}${extra}${multiNote}</div></div>`,
+    )
+    .addTo(map)
 }
 
 function toggleGroup(id) {
@@ -467,6 +532,32 @@ map.on('style.load', () => {
       map.setLayoutProperty(layer.id, 'visibility', 'none')
     }
   }
+
+  map.addSource('streets', {
+    type: 'geojson',
+    data: { type: 'FeatureCollection', features: streetFeatures },
+  })
+  // Street corridors under buildings — fill so villages are readable without OSM footprints
+  map.addLayer({
+    id: 'streets',
+    type: 'fill',
+    source: 'streets',
+    paint: {
+      'fill-color': matchColor(),
+      'fill-opacity': 0.55,
+    },
+  })
+  map.addLayer({
+    id: 'streets-outline',
+    type: 'line',
+    source: 'streets',
+    paint: {
+      'line-color': ['case', ['get', 'multi'], '#111', '#fff'],
+      'line-width': 1,
+      'line-opacity': 0.7,
+    },
+  })
+
   map.addSource('buildings', {
     type: 'geojson',
     data: { type: 'FeatureCollection', features: city.features },
@@ -493,37 +584,19 @@ map.on('style.load', () => {
   maybeDetectPlace()
   applyFilter()
 
-  map.on('click', 'buildings', (event) => {
-    const feature = event.features?.[0]
-    if (!feature) return
-    const props = feature.properties
-    const groups = Array.isArray(props.groups)
-      ? props.groups
-      : String(props.groups || '')
-          .split('|')
-          .filter(Boolean)
-    const minute = targetMinute()
-    const cityLine = props.city ? `<div class="sub">${props.city}</div>` : ''
-    const lines = groups
-      .map((id) => {
-        const item = groupById.get(id)
-        return `<div><b style="color:${item?.color || '#111'}" title="${id}">${groupLabel(id)}</b> · ${STATUS[statusAt(id, minute)] || 'немає слота'}</div>`
-      })
-      .join('')
-    const multiNote = groups.length > 1 ? ' · кілька ліній' : ''
-    new maplibregl.Popup({ closeButton: false, maxWidth: '280px' })
-      .setLngLat(event.lngLat)
-      .setHTML(
-        `<div class="popup"><b>${props.street}, ${props.house}</b>${cityLine}<div>${lines}</div><div class="sub">${clockLabel(minute)}${multiNote}</div></div>`,
-      )
-      .addTo(map)
-  })
-  map.on('mouseenter', 'buildings', () => {
-    map.getCanvas().style.cursor = 'pointer'
-  })
-  map.on('mouseleave', 'buildings', () => {
-    map.getCanvas().style.cursor = ''
-  })
+  for (const layerId of ['buildings', 'streets']) {
+    map.on('click', layerId, (event) => {
+      const feature = event.features?.[0]
+      if (!feature) return
+      showFeaturePopup(feature, event.lngLat)
+    })
+    map.on('mouseenter', layerId, () => {
+      map.getCanvas().style.cursor = 'pointer'
+    })
+    map.on('mouseleave', layerId, () => {
+      map.getCanvas().style.cursor = ''
+    })
+  }
 })
 
 queueMicrotask(() => {
@@ -583,7 +656,7 @@ document.querySelector('#show-all').addEventListener('click', () => {
 
 document.querySelector('#search').addEventListener('input', (event) => {
   query = event.target.value.trim().toLowerCase()
-  if (map.getLayer('buildings')) applyFilter()
+  applyFilter()
 })
 
 panelOpen.addEventListener('click', () => setPanelOpen(true))

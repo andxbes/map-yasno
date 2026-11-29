@@ -64,6 +64,98 @@
         "bbox": [34.60, 48.58, 34.70, 48.66],
         "file": "data/osm-yelyzavetivka.json"
       }
+    },
+    {
+      "id": "kurylivka",
+      "label": "Курилівка",
+      "enabled": true,
+      "center": [34.601, 48.58],
+      "zoom": 13,
+      "dtekCities": [
+        "смт Курилівка",
+        "с-ще Курилівка",
+        "Курилівська селищна рада"
+      ],
+      "osm": {
+        "areaId": 3603513409,
+        "file": "data/osm-kurylivka.json"
+      }
+    },
+    {
+      "id": "kulishi",
+      "label": "Куліші",
+      "enabled": true,
+      "center": [34.52, 48.625],
+      "zoom": 14,
+      "dtekCities": ["с. Куліші", "с. Куліши"],
+      "osm": {
+        "bbox": [34.47, 48.61, 34.54, 48.645],
+        "file": "data/osm-kulishi.json"
+      }
+    },
+    {
+      "id": "loboykivka",
+      "label": "Лобойківка",
+      "enabled": true,
+      "center": [34.701, 48.666],
+      "zoom": 13,
+      "dtekCities": ["с. Лобойківка"],
+      "osm": {
+        "areaId": 3603513357,
+        "file": "data/osm-loboykivka.json"
+      }
+    },
+    {
+      "id": "mykolaivka",
+      "label": "Миколаївка",
+      "enabled": true,
+      "center": [34.721, 48.54],
+      "zoom": 13,
+      "dtekCities": [
+        "смт Миколаївка",
+        "с-ще Миколаївка",
+        "Миколаївська селищна рада"
+      ],
+      "osm": {
+        "areaId": 3618281371,
+        "file": "data/osm-mykolaivka.json"
+      }
+    },
+    {
+      "id": "sotnytske",
+      "label": "Сотницьке",
+      "enabled": true,
+      "center": [34.609, 48.664],
+      "zoom": 14,
+      "dtekCities": ["с. Сотницьке"],
+      "osm": {
+        "bbox": [34.595, 48.65, 34.625, 48.675],
+        "file": "data/osm-sotnytske.json"
+      }
+    },
+    {
+      "id": "kleshnivka",
+      "label": "Клешнівка",
+      "enabled": true,
+      "center": [34.594, 48.704],
+      "zoom": 14,
+      "dtekCities": ["с. Клешнівка"],
+      "osm": {
+        "bbox": [34.575, 48.693, 34.608, 48.715],
+        "file": "data/osm-kleshnivka.json"
+      }
+    },
+    {
+      "id": "radisne",
+      "label": "Радісне",
+      "enabled": true,
+      "center": [34.513, 48.663],
+      "zoom": 14,
+      "dtekCities": ["с. Радісне"],
+      "osm": {
+        "bbox": [34.475, 48.648, 34.545, 48.682],
+        "file": "data/osm-radisne.json"
+      }
     }
   ]
 }

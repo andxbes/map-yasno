@@ -1,66 +1,113 @@
 #!/usr/bin/env node
 /**
- * Join data/dtek-dnem.json with per-place OSM buildings → data/map.json
+ * Hybrid map: DTEK addresses × OSM buildings + OSM named highways → data/map.json
  *
  *   node scripts/build-map.mjs
- *   node scripts/build-map.mjs --place=kamianske,auly
- *   node scripts/build-map.mjs --dump=data/dtek-dnem.json --out=data/map.json
+ *   node scripts/build-map.mjs --place=auly,yelyzavetivka
  *
- * Each place from scripts/places.mjs is joined separately (addresses filtered by
- * dtekCities + that place's OSM file) so «Шевченка 1» in two towns cannot collide.
- * Missing OSM files are downloaded from Overpass for that place's area.
+ * Buildings (polygons) where OSM has addr:*; streets (lines) where OSM has
+ * highway+name matched to DTEK street names — covers villages with few footprints.
  */
 
 import { access, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { ENABLED_PLACES, resolvePlaces } from './places.mjs'
+import {
+  ENABLED_PLACES,
+  osmBuildingsFile,
+  osmStreetsFile,
+  resolvePlaces,
+} from './places.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const OVERPASS_ENDPOINTS = [
-  'https://overpass-api.de/api/interpreter',
   'https://lz4.overpass-api.de/api/interpreter',
   'https://z.overpass-api.de/api/interpreter',
   'https://overpass.kumi.systems/api/interpreter',
+  'https://overpass-api.de/api/interpreter',
 ]
-const OVERPASS_RETRIES = 4
+/** Public Overpass is shared — bursty builds get 502 "queue full". Be polite. */
+const OVERPASS_RETRIES = 8
 const OVERPASS_RETRY_STATUSES = new Set([429, 502, 503, 504])
+const OVERPASS_GAP_MS = Number(process.env.OVERPASS_GAP_MS || 10_000)
+let lastOverpassAt = 0
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-function osmQuery(place) {
+async function paceOverpass() {
+  const wait = lastOverpassAt + OVERPASS_GAP_MS - Date.now()
+  if (wait > 0) {
+    console.log(`osm: pacing ${wait}ms (gap ${OVERPASS_GAP_MS}ms between queries)`)
+    await sleep(wait)
+  }
+}
+
+function overpassFilter(place, selectors) {
   if (Number.isFinite(place.osm.areaId)) {
-    return `[out:json][timeout:180];area(${place.osm.areaId})->.a;(way["building"]["addr:housenumber"](area.a););out geom;`
+    const parts = selectors.map((sel) => `${sel}(area.a);`).join('')
+    return `[out:json][timeout:180];area(${place.osm.areaId})->.a;(${parts});out geom;`
   }
   const [west, south, east, north] = place.osm.bbox
-  return `[out:json][timeout:180];(way["building"]["addr:housenumber"](${south},${west},${north},${east}););out geom;`
+  const parts = selectors.map((sel) => `${sel}(${south},${west},${north},${east});`).join('')
+  return `[out:json][timeout:180];(${parts});out geom;`
+}
+
+function buildingsQuery(place) {
+  return overpassFilter(place, ['way["building"]["addr:housenumber"]'])
+}
+
+function streetsQuery(place) {
+  return overpassFilter(place, ['way["highway"]["name"]'])
+}
+
+/** One round-trip per place when both caches are missing. */
+function combinedOsmQuery(place) {
+  return overpassFilter(place, [
+    'way["building"]["addr:housenumber"]',
+    'way["highway"]["name"]',
+  ])
 }
 
 function roundCoord(value) {
   return Math.round(Number(value) * 1e5) / 1e5
 }
 
-async function fetchOverpass(query) {
+function isRetryableOverpassError(error) {
+  return (
+    error.status == null ||
+    OVERPASS_RETRY_STATUSES.has(error.status) ||
+    error.name === 'TimeoutError' ||
+    error.name === 'AbortError' ||
+    error.code === 'ECONNRESET' ||
+    error.code === 'ETIMEDOUT' ||
+    /did not return JSON|queue is full|Gateway Timeout|capacity/i.test(String(error.message || ''))
+  )
+}
+
+async function fetchOverpass(query, { allowEmpty = false } = {}) {
   const body = new URLSearchParams({ data: query })
   let lastError
   for (let attempt = 0; attempt < OVERPASS_RETRIES; attempt += 1) {
     const endpoint = OVERPASS_ENDPOINTS[attempt % OVERPASS_ENDPOINTS.length]
     const host = new URL(endpoint).host
+    await paceOverpass()
     if (attempt > 0) {
-      const delayMs = Math.min(60_000, 2_000 * 2 ** (attempt - 1))
-      console.log(`osm: retry ${attempt}/${OVERPASS_RETRIES - 1} via ${host} in ${delayMs}ms`)
+      // 10s, 20s, 40s… capped at 3 min — queue-full needs real cooldown
+      const delayMs = Math.min(180_000, 10_000 * 2 ** (attempt - 1))
+      console.log(`osm: retry ${attempt}/${OVERPASS_RETRIES - 1} via ${host} in ${Math.round(delayMs / 1000)}s`)
       await sleep(delayMs)
     } else {
       console.log(`osm: querying ${host}`)
     }
+    lastOverpassAt = Date.now()
     try {
       const response = await fetch(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
-          'User-Agent': 'map-yasno/0.1 (local map build)',
+          'User-Agent': 'map-yasno/0.1 (local map build; polite Overpass client)',
         },
         body,
         signal: AbortSignal.timeout(200_000),
@@ -79,26 +126,41 @@ async function fetchOverpass(query) {
       try {
         parsed = JSON.parse(text)
       } catch {
-        throw new Error(`Overpass did not return JSON (${host}): ${text.slice(0, 160)}`)
+        const error = new Error(`Overpass did not return JSON (${host}): ${text.slice(0, 160)}`)
+        error.status = 502
+        throw error
       }
-      if (!Array.isArray(parsed.elements) || parsed.elements.length === 0) {
-        throw new Error(parsed.remark || `Overpass returned no buildings (${host})`)
+      if (!Array.isArray(parsed.elements)) {
+        throw new Error(parsed.remark || `Overpass returned no elements (${host})`)
+      }
+      if (!parsed.elements.length && !allowEmpty) {
+        throw new Error(parsed.remark || `Overpass returned no elements (${host})`)
       }
       return { text, parsed, host }
     } catch (error) {
       lastError = error
-      const retryable =
-        error.status == null ||
-        OVERPASS_RETRY_STATUSES.has(error.status) ||
-        error.name === 'TimeoutError' ||
-        error.name === 'AbortError' ||
-        error.code === 'ECONNRESET' ||
-        error.code === 'ETIMEDOUT'
       console.warn(`osm: ${error.message || error}`)
-      if (!retryable) throw error
+      if (!isRetryableOverpassError(error)) throw error
     }
   }
   throw lastError || new Error('Overpass download failed')
+}
+
+async function pathExists(full) {
+  try {
+    await access(full)
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function writeOsmJson(osmPath, elements) {
+  await mkdir(path.dirname(osmPath), { recursive: true })
+  const payload = JSON.stringify({ elements })
+  const partial = `${osmPath}.part`
+  await writeFile(partial, payload)
+  await rename(partial, osmPath)
 }
 
 const PALETTE = [
@@ -151,7 +213,6 @@ function arg(name, fallback) {
   return hit ? hit.slice(name.length + 3) : fallback
 }
 
-/** Keep 2-й as one token; strip street-type words; stem UA surname endings. */
 function streetParts(value) {
   let text = String(value)
     .toLowerCase()
@@ -241,22 +302,108 @@ function ringFromGeometry(geometry) {
   return ring
 }
 
-async function ensureOsm(place) {
-  const osmPath = path.resolve(ROOT, place.osm.file)
-  try {
-    await access(osmPath)
-    return osmPath
-  } catch {
-    // download below
+function lineFromGeometry(geometry) {
+  if (!Array.isArray(geometry) || geometry.length < 2) return null
+  return geometry.map((point) => [roundCoord(point.lon), roundCoord(point.lat)])
+}
+
+/** Corridor polygon around a street centerline so villages show a visible zone, not a hairline. */
+function bufferLine(coords, radiusM = 32) {
+  if (!coords || coords.length < 2) return null
+  const left = []
+  const right = []
+  for (let i = 0; i < coords.length; i += 1) {
+    const prev = coords[Math.max(0, i - 1)]
+    const next = coords[Math.min(coords.length - 1, i + 1)]
+    const [lng, lat] = coords[i]
+    const mLat = 110_540
+    const mLng = 111_320 * Math.cos((lat * Math.PI) / 180)
+    const ax = (next[0] - prev[0]) * mLng
+    const ay = (next[1] - prev[1]) * mLat
+    const alen = Math.hypot(ax, ay) || 1e-9
+    const px = (-ay / alen) * radiusM
+    const py = (ax / alen) * radiusM
+    left.push([roundCoord(lng + px / mLng), roundCoord(lat + py / mLat)])
+    right.push([roundCoord(lng - px / mLng), roundCoord(lat - py / mLat)])
   }
-  await mkdir(path.dirname(osmPath), { recursive: true })
-  console.log(`osm: downloading ${place.label} buildings → ${path.relative(ROOT, osmPath)}`)
-  const { text, parsed, host } = await fetchOverpass(osmQuery(place))
-  const partial = `${osmPath}.part`
-  await writeFile(partial, text)
-  await rename(partial, osmPath)
-  console.log(`osm: wrote ${parsed.elements.length} buildings from ${host}`)
-  return osmPath
+  const ring = [...left, ...right.reverse()]
+  const first = ring[0]
+  const last = ring[ring.length - 1]
+  if (first[0] !== last[0] || first[1] !== last[1]) ring.push([first[0], first[1]])
+  if (ring.length < 4) return null
+  return ring
+}
+
+function splitOsmElements(elements) {
+  const buildings = []
+  const streets = []
+  for (const element of elements || []) {
+    const tags = element.tags || {}
+    if (tags.building && tags['addr:housenumber']) buildings.push(element)
+    if (tags.highway && tags.name) streets.push(element)
+  }
+  return { buildings, streets }
+}
+
+/**
+ * Download OSM caches for a place. Uses one combined Overpass query when both
+ * files are missing (half the load). Soft-fails to empty JSON so the build can finish.
+ */
+async function ensureOsmFiles(place) {
+  const buildingsPath = path.resolve(ROOT, osmBuildingsFile(place))
+  const streetsPath = path.resolve(ROOT, osmStreetsFile(place))
+  const needBuildings = !(await pathExists(buildingsPath))
+  const needStreets = !(await pathExists(streetsPath))
+  if (!needBuildings && !needStreets) {
+    return { buildingsPath, streetsPath }
+  }
+
+  const download = async (kind, query) => {
+    console.log(
+      `osm: downloading ${place.label} ${kind} → ${path.relative(ROOT, kind === 'buildings' ? buildingsPath : streetsPath)}`,
+    )
+    try {
+      const { parsed, host } = await fetchOverpass(query, { allowEmpty: true })
+      return { elements: parsed.elements || [], host }
+    } catch (error) {
+      console.warn(
+        `osm: giving up on ${place.id} ${kind} (${error.message || error}) — writing empty cache, re-run map:build later`,
+      )
+      return { elements: [], host: null }
+    }
+  }
+
+  if (needBuildings && needStreets) {
+    console.log(`osm: combined buildings+streets for ${place.label}`)
+    try {
+      const { parsed, host } = await fetchOverpass(combinedOsmQuery(place), { allowEmpty: true })
+      const split = splitOsmElements(parsed.elements)
+      await writeOsmJson(buildingsPath, split.buildings)
+      await writeOsmJson(streetsPath, split.streets)
+      console.log(
+        `osm: wrote buildings=${split.buildings.length} streets=${split.streets.length} from ${host}`,
+      )
+    } catch (error) {
+      console.warn(
+        `osm: combined fetch failed for ${place.id} (${error.message || error}) — empty caches`,
+      )
+      await writeOsmJson(buildingsPath, [])
+      await writeOsmJson(streetsPath, [])
+    }
+    return { buildingsPath, streetsPath }
+  }
+
+  if (needBuildings) {
+    const { elements, host } = await download('buildings', buildingsQuery(place))
+    await writeOsmJson(buildingsPath, elements)
+    if (host) console.log(`osm: wrote ${elements.length} buildings from ${host}`)
+  }
+  if (needStreets) {
+    const { elements, host } = await download('streets', streetsQuery(place))
+    await writeOsmJson(streetsPath, elements)
+    if (host) console.log(`osm: wrote ${elements.length} streets from ${host}`)
+  }
+  return { buildingsPath, streetsPath }
 }
 
 function indexAddresses(addresses) {
@@ -294,6 +441,39 @@ function indexAddresses(addresses) {
   return byHouse
 }
 
+/** Aggregate DTEK houses → street-level group counts for highway matching. */
+function indexStreetGroups(addresses) {
+  /** @type {{ street: string, city: string, parts: ReturnType<typeof streetParts>, groupCounts: Map<string, number>, houses: number }[]} */
+  const rows = []
+  for (const row of addresses) {
+    const parts = streetParts(row.street)
+    if (!parts.stems.length) continue
+    let bucket = rows.find(
+      (item) =>
+        item.city === (row.city || '') &&
+        item.parts.type === parts.type &&
+        item.parts.ordinals === parts.ordinals &&
+        item.parts.stems.join(' ') === parts.stems.join(' '),
+    )
+    if (!bucket) {
+      bucket = {
+        street: row.street,
+        city: row.city || '',
+        parts,
+        groupCounts: new Map(),
+        houses: 0,
+      }
+      rows.push(bucket)
+    }
+    bucket.houses += 1
+    const ids = row.groups?.length ? row.groups : [row.group].filter(Boolean)
+    for (const id of ids) {
+      bucket.groupCounts.set(id, (bucket.groupCounts.get(id) || 0) + 1)
+    }
+  }
+  return rows
+}
+
 function lookupAddress(index, streetName, houseName) {
   const house = normHouse(houseName)
   const parts = streetParts(streetName)
@@ -313,7 +493,32 @@ function lookupAddress(index, streetName, houseName) {
   return hits[0]
 }
 
-function joinPlace(place, addresses, osm) {
+function lookupStreet(index, streetName) {
+  const parts = streetParts(streetName)
+  if (!parts.stems.length) return null
+  const hits = index.filter((item) => streetsCompatible(item.parts, parts))
+  if (!hits.length) return null
+  if (hits.length === 1) return hits[0]
+  hits.sort((a, b) => {
+    const typeScore = (item) => (parts.type && item.parts.type === parts.type ? 1 : 0)
+    const stemScore = (item) => {
+      const shared = item.parts.stems.filter((stem) => parts.stems.includes(stem)).length
+      return shared * 2 - Math.abs(item.parts.stems.length - parts.stems.length)
+    }
+    return typeScore(b) - typeScore(a) || stemScore(b) - stemScore(a) || b.houses - a.houses
+  })
+  return hits[0]
+}
+
+function dominantGroups(groupCounts) {
+  const entries = [...groupCounts.entries()].sort(
+    (a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'uk', { numeric: true }),
+  )
+  const groups = entries.map(([id]) => id)
+  return { groups, primary: groups[0] ?? null, houses: entries.reduce((n, [, c]) => n + c, 0) }
+}
+
+function joinBuildings(place, addresses, osm) {
   const index = indexAddresses(addresses)
   const features = []
   const onMap = new Map()
@@ -340,6 +545,7 @@ function joinPlace(place, addresses, osm) {
         coordinates: [ring.map(([lng, lat]) => [roundCoord(lng), roundCoord(lat)])],
       },
       properties: {
+        kind: 'building',
         placeId: place.id,
         city: hit.city || place.label,
         group: groups[0] ?? null,
@@ -352,6 +558,59 @@ function joinPlace(place, addresses, osm) {
   }
 
   return { features, onMap, osmWithAddress, matchedAddresses: matchedKeys.size }
+}
+
+function joinStreets(place, addresses, osm) {
+  const index = indexStreetGroups(addresses)
+  const features = []
+  const onMap = new Map()
+  const matchedStreetKeys = new Set()
+  let osmNamed = 0
+
+  for (const element of osm.elements || []) {
+    const tags = element.tags || {}
+    const streetName = tags.name
+    if (!streetName || !tags.highway) continue
+    osmNamed += 1
+    const hit = lookupStreet(index, streetName)
+    if (!hit) continue
+    const line = lineFromGeometry(element.geometry)
+    if (!line) continue
+    const ring = bufferLine(line, 32)
+    if (!ring) continue
+    const { groups, primary } = dominantGroups(hit.groupCounts)
+    if (!groups.length) continue
+    matchedStreetKeys.add(`${place.id}\n${normStreet(hit.street)}`)
+    for (const group of groups) onMap.set(group, (onMap.get(group) || 0) + 1)
+    features.push({
+      type: 'Feature',
+      geometry: { type: 'Polygon', coordinates: [ring] },
+      properties: {
+        kind: 'street',
+        placeId: place.id,
+        city: hit.city || place.label,
+        group: primary,
+        groups: groups.join('|'),
+        street: hit.street,
+        house: null,
+        houses: hit.houses,
+        multi: groups.length > 1,
+      },
+    })
+  }
+
+  return {
+    features,
+    onMap,
+    osmNamed,
+    matchedStreets: matchedStreetKeys.size,
+  }
+}
+
+function mergeOnMap(target, source) {
+  for (const [id, count] of source) {
+    target.set(id, (target.get(id) || 0) + count)
+  }
 }
 
 async function main() {
@@ -375,10 +634,13 @@ async function main() {
     )
   }
 
-  const features = []
+  const buildingFeatures = []
+  const streetFeatures = []
   const onMap = new Map()
   let osmWithAddress = 0
+  let osmNamedStreets = 0
   let matchedAddresses = 0
+  let matchedStreets = 0
   const placeMeta = []
   let dtekHouses = 0
 
@@ -386,25 +648,35 @@ async function main() {
     const citySet = new Set(place.dtekCities)
     const addresses = allAddresses.filter((row) => citySet.has(row.city))
     dtekHouses += addresses.length
-    const osmPath = await ensureOsm(place)
-    const osm = JSON.parse(await readFile(osmPath, 'utf8'))
-    const joined = joinPlace(place, addresses, osm)
-    features.push(...joined.features)
-    osmWithAddress += joined.osmWithAddress
-    matchedAddresses += joined.matchedAddresses
-    for (const [id, count] of joined.onMap) {
-      onMap.set(id, (onMap.get(id) || 0) + count)
-    }
+
+    const { buildingsPath, streetsPath } = await ensureOsmFiles(place)
+    const buildingsOsm = JSON.parse(await readFile(buildingsPath, 'utf8'))
+    const streetsOsm = JSON.parse(await readFile(streetsPath, 'utf8'))
+
+    const buildings = joinBuildings(place, addresses, buildingsOsm)
+    const streets = joinStreets(place, addresses, streetsOsm)
+
+    buildingFeatures.push(...buildings.features)
+    streetFeatures.push(...streets.features)
+    osmWithAddress += buildings.osmWithAddress
+    osmNamedStreets += streets.osmNamed
+    matchedAddresses += buildings.matchedAddresses
+    matchedStreets += streets.matchedStreets
+    mergeOnMap(onMap, buildings.onMap)
+    mergeOnMap(onMap, streets.onMap)
+
     placeMeta.push({
       id: place.id,
       label: place.label,
       center: place.center,
       zoom: place.zoom,
       dtekHouses: addresses.length,
-      matchedBuildings: joined.features.length,
+      matchedBuildings: buildings.features.length,
+      matchedStreets: streets.matchedStreets,
+      streetSegments: streets.features.length,
     })
     console.log(
-      `place ${place.id}: dtek=${addresses.length} osmAddr=${joined.osmWithAddress} matched=${joined.features.length}`,
+      `place ${place.id}: dtek=${addresses.length} buildings=${buildings.features.length}/${buildings.osmWithAddress} streets=${streets.matchedStreets} segs=${streets.features.length}/${streets.osmNamed}`,
     )
   }
 
@@ -453,17 +725,21 @@ async function main() {
     dtekHouses,
     dtekStreets: dump.meta?.streetsCount || null,
     osmBuildings: osmWithAddress,
-    matchedBuildings: features.length,
+    osmStreets: osmNamedStreets,
+    matchedBuildings: buildingFeatures.length,
     matchedAddresses,
+    matchedStreets,
+    streetSegments: streetFeatures.length,
     groups,
     type: 'FeatureCollection',
-    features,
+    features: buildingFeatures,
+    streets: streetFeatures,
   }
 
   await mkdir(path.dirname(outPath), { recursive: true })
   await writeFile(outPath, JSON.stringify(payload))
   console.log(
-    `wrote ${outPath} places=${placeMeta.length} buildings=${features.length} matchedAddresses=${matchedAddresses} osm=${osmWithAddress} dtek=${dtekHouses}`,
+    `wrote ${outPath} places=${placeMeta.length} buildings=${buildingFeatures.length} streetSegs=${streetFeatures.length} matchedStreets=${matchedStreets} dtek=${dtekHouses}`,
   )
 }
 

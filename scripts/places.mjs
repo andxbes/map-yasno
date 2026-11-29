@@ -15,8 +15,17 @@ export const PLACES_CONFIG_PATH = path.join(ROOT, 'config', 'places.json')
 /**
  * osm: either Overpass area (3600000000+relationId) or bbox [west,south,east,north]
  * when the settlement has no admin relation (e.g. village node only).
- * @typedef {{ id: string, label: string, enabled?: boolean, center: [number, number], zoom: number, dtekCities: string[], osm: { areaId?: number, bbox?: [number, number, number, number], file: string } }} Place
+ * @typedef {{ id: string, label: string, enabled?: boolean, center: [number, number], zoom: number, dtekCities: string[], osm: { areaId?: number, bbox?: [number, number, number, number], file: string, streetsFile?: string } }} Place
  */
+
+/** Buildings cache path from config; streets default to data/osm-streets-{id}.json */
+export function osmBuildingsFile(place) {
+  return place.osm.file
+}
+
+export function osmStreetsFile(place) {
+  return place.osm.streetsFile || `data/osm-streets-${place.id}.json`
+}
 
 /** @typedef {{ place: Place, cities: string[], streetsTotal: number, streetsDone: number, streetsPending: number, houses: number, complete: boolean, known: boolean }} PlaceCoverage */
 
