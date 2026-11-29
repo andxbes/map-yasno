@@ -64,6 +64,24 @@ const baseSummary = `${city.matchedBuildings.toLocaleString('uk')} будинк�
     : '') +
   ` на карті з ${city.dtekHouses.toLocaleString('uk')} адрес ДТЕК. Графік ${city.today || ''}.`
 
+/** Centroids for cheap viewport group counts (buildings only). */
+const buildingIndex = (Array.isArray(city.features) ? city.features : []).flatMap((feature) => {
+  const ids = groupIds(feature.properties?.groups)
+  if (!ids.length) return []
+  const ring = feature.geometry?.coordinates?.[0]
+  if (!Array.isArray(ring) || !ring.length) return []
+  let lng = 0
+  let lat = 0
+  for (const point of ring) {
+    lng += point[0]
+    lat += point[1]
+  }
+  const n = ring.length
+  return [{ ids, lng: lng / n, lat: lat / n }]
+})
+let viewportCounts = new Map(city.groups.map((group) => [group.id, 0]))
+let viewportSortTimer = 0
+
 function fillPlaceSelects() {
   const html = places
     .map(
@@ -286,20 +304,66 @@ function lightHoursLabel(group) {
   return `${text} год світла`
 }
 
+function refreshViewportCounts() {
+  const next = new Map(city.groups.map((group) => [group.id, 0]))
+  if (!mapReady) {
+    viewportCounts = next
+    return next
+  }
+  const bounds = map.getBounds()
+  const west = bounds.getWest()
+  const east = bounds.getEast()
+  const south = bounds.getSouth()
+  const north = bounds.getNorth()
+  for (const row of buildingIndex) {
+    if (row.lng < west || row.lng > east || row.lat < south || row.lat > north) continue
+    for (const id of row.ids) {
+      if (next.has(id)) next.set(id, next.get(id) + 1)
+    }
+  }
+  viewportCounts = next
+  return next
+}
+
+function sortedGroups() {
+  const minute = targetMinute()
+  const counts = viewportCounts
+  return [...city.groups].sort((a, b) => {
+    if (filterOn) {
+      const aLit = statusAt(a.id, minute) === 'yes' ? 1 : 0
+      const bLit = statusAt(b.id, minute) === 'yes' ? 1 : 0
+      if (aLit !== bLit) return bLit - aLit
+    }
+    const aView = counts.get(a.id) || 0
+    const bView = counts.get(b.id) || 0
+    if (aView !== bView) return bView - aView
+    return (b.houses || 0) - (a.houses || 0)
+  })
+}
+
+function scheduleViewportSort() {
+  if (viewportSortTimer) clearTimeout(viewportSortTimer)
+  viewportSortTimer = setTimeout(() => {
+    viewportSortTimer = 0
+    refreshViewportCounts()
+    renderList()
+    renderLightGroups()
+  }, 120)
+}
+
 function renderList() {
   const minute = targetMinute()
-  list.innerHTML = city.groups
+  list.innerHTML = sortedGroups()
     .map((group) => {
       const onMap = group.onMap || 0
+      const inView = viewportCounts.get(group.id) || 0
       const active = selected.has(group.id) ? ' active' : ''
       const empty = onMap ? '' : ' empty'
       const off = filterOn && statusAt(group.id, minute) !== 'yes' ? ' off' : ''
       const twin = twins.get(group.id)
       const twinNote = twin ? ` · ті самі адреси що ${groupLabel(twin)}` : ''
       const light = lightHoursLabel(group)
-      const countTitle = onMap
-        ? `${onMap.toLocaleString('uk')} на карті з ${group.houses.toLocaleString('uk')} адрес ДТЕК · ${light}${twinNote}`
-        : `${group.houses.toLocaleString('uk')} адрес ДТЕК, на карті 0 · ${light}${twinNote}`
+      const countTitle = `${inView.toLocaleString('uk')} у видимій області · ${onMap.toLocaleString('uk')} на карті · ${group.houses.toLocaleString('uk')} адрес ДТЕК · ${light}${twinNote}`
       return `<li><button type="button" class="group${active}${empty}${off}" data-group="${group.id}" title="${countTitle}">
         <span class="swatch" style="background:${group.color}"></span>
         <span class="name">${groupLabel(group.id)}${
@@ -317,7 +381,7 @@ function renderList() {
 
 function renderLightGroups() {
   const minute = targetMinute()
-  const lit = city.groups.filter(
+  const lit = sortedGroups().filter(
     (group) => (group.onMap || 0) > 0 && statusAt(group.id, minute) === 'yes',
   )
   if (!lit.length) {
@@ -359,6 +423,7 @@ function paintBuildings() {
 
 function refreshView() {
   syncHorizonControls()
+  refreshViewportCounts()
   renderList()
   renderLightGroups()
   refreshSummary()
@@ -611,6 +676,12 @@ map.on('style.load', () => {
   focusPlace(activePlaceId, { animate: false, persist: Boolean(storedPlaceId) })
   maybeDetectPlace()
   applyFilter()
+  refreshViewportCounts()
+  renderList()
+  renderLightGroups()
+
+  map.on('moveend', scheduleViewportSort)
+  map.on('zoomend', scheduleViewportSort)
 
   const hitLayers = ['buildings', 'streets']
   map.on('click', (event) => {
