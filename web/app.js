@@ -359,7 +359,9 @@ function renderList() {
       const inView = viewportCounts.get(group.id) || 0
       const active = selected.has(group.id) ? ' active' : ''
       const empty = onMap ? '' : ' empty'
-      const off = filterOn && statusAt(group.id, minute) !== 'yes' ? ' off' : ''
+      const dark = filterOn && statusAt(group.id, minute) !== 'yes'
+      const outOfView = inView === 0
+      const off = dark || outOfView ? ' off' : ''
       const twin = twins.get(group.id)
       const twinNote = twin ? ` · ті самі адреси що ${groupLabel(twin)}` : ''
       const light = lightHoursLabel(group)
@@ -380,6 +382,12 @@ function renderList() {
 }
 
 function renderLightGroups() {
+  // Chips are only for the «Де є світло» mode — otherwise a lit group keeps
+  // showing up after the checkbox is turned off and other groups are selected.
+  if (!filterOn) {
+    lightGroups.innerHTML = ''
+    return
+  }
   const minute = targetMinute()
   const lit = sortedGroups().filter(
     (group) => (group.onMap || 0) > 0 && statusAt(group.id, minute) === 'yes',
@@ -483,6 +491,19 @@ function matchColor() {
     const id = [...selected][0]
     return groupById.get(id)?.color || '#a8a29e'
   }
+  if (selected.size > 1) {
+    // Prefer a selected queue's color, not another (possibly lit) primary on the feature.
+    const wrapped = ['concat', '|', ['get', 'groups'], '|']
+    const expr = ['case']
+    for (const id of selected) {
+      expr.push(
+        ['>=', ['index-of', `|${id}|`, wrapped], 0],
+        groupById.get(id)?.color || '#a8a29e',
+      )
+    }
+    expr.push('#a8a29e')
+    return expr
+  }
   const expr = ['match', ['get', 'group']]
   for (const group of city.groups) expr.push(group.id, group.color)
   expr.push('#a8a29e')
@@ -508,8 +529,13 @@ function lightFilter({ primaryOnly = false } = {}) {
   return dark.map((id) => ['==', ['index-of', `|${id}|`, wrapped], -1])
 }
 
-function selectedFilter() {
+function selectedFilter({ primaryOnly = false } = {}) {
   if (!selected.size) return null
+  if (primaryOnly) {
+    // Streets: only the painted primary group — otherwise a corridor carries every
+    // queue on that street and a lit neighbor queue "appears" when you select another.
+    return ['in', ['get', 'group'], ['literal', [...selected]]]
+  }
   const wrapped = ['concat', '|', ['get', 'groups'], '|']
   return [
     'any',
@@ -517,9 +543,13 @@ function selectedFilter() {
   ]
 }
 
-function layerFilter({ includeHouse = true, primaryLight = false } = {}) {
+function layerFilter({
+  includeHouse = true,
+  primaryLight = false,
+  primarySelected = false,
+} = {}) {
   const filters = ['all']
-  const byGroup = selectedFilter()
+  const byGroup = selectedFilter({ primaryOnly: primarySelected })
   if (byGroup) filters.push(byGroup)
   if (query) {
     const parts = [['>=', ['index-of', query, ['downcase', ['get', 'street']]], 0]]
@@ -533,8 +563,16 @@ function layerFilter({ includeHouse = true, primaryLight = false } = {}) {
 }
 
 function applyFilter() {
-  const buildingFilter = layerFilter({ includeHouse: true, primaryLight: false })
-  const streetFilter = layerFilter({ includeHouse: false, primaryLight: true })
+  const buildingFilter = layerFilter({
+    includeHouse: true,
+    primaryLight: false,
+    primarySelected: false,
+  })
+  const streetFilter = layerFilter({
+    includeHouse: false,
+    primaryLight: true,
+    primarySelected: true,
+  })
   if (map.getLayer('buildings')) {
     map.setFilter('buildings', buildingFilter)
     map.setFilter('buildings-line', buildingFilter)
@@ -548,6 +586,9 @@ function featuresForSelected({ placeId = null } = {}) {
   return pool.filter((feature) => {
     if (placeId && feature.properties.placeId !== placeId) return false
     if (!selected.size) return true
+    if (feature.properties.kind === 'street') {
+      return selected.has(feature.properties.group)
+    }
     return groupIds(feature.properties.groups).some((id) => selected.has(id))
   })
 }
@@ -579,11 +620,18 @@ function fitToSelected() {
 
 function showFeaturePopup(feature, lngLat) {
   const props = feature.properties
-  const groups = Array.isArray(props.groups)
+  const allGroups = Array.isArray(props.groups)
     ? props.groups
     : String(props.groups || '')
         .split('|')
         .filter(Boolean)
+  // When groups are selected, lead with those — don't let a lit twin dominate the popup.
+  const groups = selected.size
+    ? [
+        ...allGroups.filter((id) => selected.has(id)),
+        ...allGroups.filter((id) => !selected.has(id)),
+      ]
+    : allGroups
   const minute = targetMinute()
   const cityLine = props.city ? `<div class="sub">${props.city}</div>` : ''
   const title =
@@ -593,14 +641,15 @@ function showFeaturePopup(feature, lngLat) {
   const lines = groups
     .map((id) => {
       const item = groupById.get(id)
-      return `<div><b style="color:${item?.color || '#111'}" title="${id}">${groupLabel(id)}</b> · ${STATUS[statusAt(id, minute)] || 'немає слота'}</div>`
+      const muted = selected.size && !selected.has(id) ? ' style="opacity:.55"' : ''
+      return `<div${muted}><b style="color:${item?.color || '#111'}" title="${id}">${groupLabel(id)}</b> · ${STATUS[statusAt(id, minute)] || 'немає слота'}</div>`
     })
     .join('')
   const extra =
     props.kind === 'street' && props.houses
       ? ` · ${Number(props.houses).toLocaleString('uk')} адрес ДТЕК`
       : ''
-  const multiNote = groups.length > 1 ? ' · кілька груп' : ''
+  const multiNote = allGroups.length > 1 ? ' · кілька груп' : ''
   new maplibregl.Popup({ closeButton: false, maxWidth: '280px' })
     .setLngLat(lngLat)
     .setHTML(
