@@ -406,11 +406,21 @@ function matchColor() {
   return expr
 }
 
-function lightFilter() {
+/**
+ * «Де є світло»: hide features whose queue(s) are dark right now.
+ * - buildings: every listed group must be lit (house may sit on twin queues)
+ * - streets: only the painted primary `group` — a minority second queue on the
+ *   same street name must not hide the whole corridor for every settlement
+ */
+function lightFilter({ primaryOnly = false } = {}) {
   const minute = targetMinute()
   const dark = city.groups
     .filter((group) => statusAt(group.id, minute) !== 'yes')
     .map((group) => group.id)
+  if (!dark.length) return []
+  if (primaryOnly) {
+    return [['!', ['in', ['get', 'group'], ['literal', dark]]]]
+  }
   const wrapped = ['concat', '|', ['get', 'groups'], '|']
   return dark.map((id) => ['==', ['index-of', `|${id}|`, wrapped], -1])
 }
@@ -424,7 +434,7 @@ function selectedFilter() {
   ]
 }
 
-function layerFilter({ includeHouse = true } = {}) {
+function layerFilter({ includeHouse = true, primaryLight = false } = {}) {
   const filters = ['all']
   const byGroup = selectedFilter()
   if (byGroup) filters.push(byGroup)
@@ -435,13 +445,13 @@ function layerFilter({ includeHouse = true } = {}) {
     }
     filters.push(['any', ...parts])
   }
-  if (filterOn) filters.push(...lightFilter())
+  if (filterOn) filters.push(...lightFilter({ primaryOnly: primaryLight }))
   return filters.length > 1 ? filters : null
 }
 
 function applyFilter() {
-  const buildingFilter = layerFilter({ includeHouse: true })
-  const streetFilter = layerFilter({ includeHouse: false })
+  const buildingFilter = layerFilter({ includeHouse: true, primaryLight: false })
+  const streetFilter = layerFilter({ includeHouse: false, primaryLight: true })
   if (map.getLayer('buildings')) {
     map.setFilter('buildings', buildingFilter)
     map.setFilter('buildings-line', buildingFilter)

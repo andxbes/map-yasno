@@ -15,7 +15,9 @@ export const PLACES_CONFIG_PATH = path.join(ROOT, 'config', 'places.json')
 /**
  * osm: either Overpass area (3600000000+relationId) or bbox [west,south,east,north]
  * when the settlement has no admin relation (e.g. village node only).
- * @typedef {{ id: string, label: string, enabled?: boolean, center: [number, number], zoom: number, dtekCities: string[], osm: { areaId?: number, bbox?: [number, number, number, number], file: string, streetsFile?: string } }} Place
+ * streetDtekCities — optional extra DTEK directory names used only for highway
+ * matching (known mis-tags), without dumping those cities as this place.
+ * @typedef {{ id: string, label: string, enabled?: boolean, center: [number, number], zoom: number, dtekCities: string[], streetDtekCities?: string[], osm: { areaId?: number, bbox?: [number, number, number, number], file: string, streetsFile?: string } }} Place
  */
 
 /** Buildings cache path from config; streets default to data/osm-streets-{id}.json */

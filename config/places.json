@@ -88,6 +88,10 @@
       "center": [34.52, 48.625],
       "zoom": 14,
       "dtekCities": ["с. Куліші", "с. Куліши"],
+      "streetDtekCities": [
+        "с-ще Петриківка",
+        "смт Петриківка"
+      ],
       "osm": {
         "bbox": [34.47, 48.61, 34.54, 48.645],
         "file": "data/osm-kulishi.json"

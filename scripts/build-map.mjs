@@ -493,21 +493,103 @@ function lookupAddress(index, streetName, houseName) {
   return hits[0]
 }
 
-function lookupStreet(index, streetName) {
+function lookupStreet(
+  index,
+  streetName,
+  { preferCities = null, cityDistanceKm = null, osmPartsByCity = null } = {},
+) {
   const parts = streetParts(streetName)
   if (!parts.stems.length) return null
-  const hits = index.filter((item) => streetsCompatible(item.parts, parts))
+  const prefer = preferCities instanceof Set ? preferCities : null
+  const dist = cityDistanceKm instanceof Map ? cityDistanceKm : null
+  const osmByCity = osmPartsByCity instanceof Map ? osmPartsByCity : null
+
+  // Skip neighbor DTEK rows when that neighbor already has the same street in OSM —
+  // common names (Перемоги, Зелена) are separate streets, not "mis-tagged" ones.
+  const hits = index.filter((item) => {
+    if (!streetsCompatible(item.parts, parts)) return false
+    if (prefer?.has(item.city)) return true
+    const owned = osmByCity?.get(item.city)
+    if (!owned?.length) return true
+    return !owned.some((osmParts) => streetsCompatible(osmParts, parts))
+  })
   if (!hits.length) return null
-  if (hits.length === 1) return hits[0]
   hits.sort((a, b) => {
+    const localScore = (item) => (prefer?.has(item.city) ? 1 : 0)
+    const nearScore = (item) => dist?.get(item.city) ?? STREET_NEIGHBOR_KM
     const typeScore = (item) => (parts.type && item.parts.type === parts.type ? 1 : 0)
     const stemScore = (item) => {
       const shared = item.parts.stems.filter((stem) => parts.stems.includes(stem)).length
       return shared * 2 - Math.abs(item.parts.stems.length - parts.stems.length)
     }
-    return typeScore(b) - typeScore(a) || stemScore(b) - stemScore(a) || b.houses - a.houses
+    return (
+      localScore(b) - localScore(a) ||
+      nearScore(a) - nearScore(b) ||
+      typeScore(b) - typeScore(a) ||
+      stemScore(b) - stemScore(a) ||
+      b.houses - a.houses
+    )
   })
   return hits[0]
+}
+
+function haversineKm(a, b) {
+  const toRad = (deg) => (deg * Math.PI) / 180
+  const dLat = toRad(b[1] - a[1])
+  const dLng = toRad(b[0] - a[0])
+  const lat1 = toRad(a[1])
+  const lat2 = toRad(b[1])
+  const h =
+    Math.sin(dLat / 2) ** 2 + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLng / 2) ** 2
+  return 6371 * 2 * Math.asin(Math.sqrt(h))
+}
+
+/**
+ * DTEK often lists a street under a neighbor settlement while OSM draws it here.
+ * Auto-borrow only "orphan" neighbor rows (neighbor has DTEK name, no OSM highway
+ * with that name). Known mis-tags can also be listed in place.streetDtekCities.
+ */
+const STREET_NEIGHBOR_KM = 25
+
+function streetAddressesForPlace(place, allPlaces, allAddresses) {
+  const extra = place.streetDtekCities || []
+  const local = new Set([...place.dtekCities, ...extra])
+  const neighborCities = new Set(local)
+  /** @type {Map<string, number>} */
+  const cityDistanceKm = new Map()
+  for (const name of local) cityDistanceKm.set(name, 0)
+  for (const other of allPlaces) {
+    if (other.id === place.id) continue
+    const km = haversineKm(place.center, other.center)
+    if (km > STREET_NEIGHBOR_KM) continue
+    for (const name of other.dtekCities) {
+      neighborCities.add(name)
+      const prev = cityDistanceKm.get(name)
+      if (prev === undefined || km < prev) cityDistanceKm.set(name, km)
+    }
+  }
+  return {
+    localCities: local,
+    cityDistanceKm,
+    addresses: allAddresses.filter((row) => neighborCities.has(row.city)),
+  }
+}
+
+function osmStreetPartsByCity(places, streetsOsmByPlaceId) {
+  /** @type {Map<string, ReturnType<typeof streetParts>[]>} */
+  const byCity = new Map()
+  for (const place of places) {
+    const osm = streetsOsmByPlaceId.get(place.id)
+    const partsList = []
+    for (const element of osm?.elements || []) {
+      const name = element.tags?.name
+      if (!name || !element.tags?.highway) continue
+      const parts = streetParts(name)
+      if (parts.stems.length) partsList.push(parts)
+    }
+    for (const city of place.dtekCities) byCity.set(city, partsList)
+  }
+  return byCity
 }
 
 function dominantGroups(groupCounts) {
@@ -560,8 +642,14 @@ function joinBuildings(place, addresses, osm) {
   return { features, onMap, osmWithAddress, matchedAddresses: matchedKeys.size }
 }
 
-function joinStreets(place, addresses, osm) {
+function joinStreets(
+  place,
+  addresses,
+  osm,
+  { localCities = null, cityDistanceKm = null, osmPartsByCity = null } = {},
+) {
   const index = indexStreetGroups(addresses)
+  const preferCities = localCities || new Set(addresses.map((row) => row.city))
   const features = []
   const onMap = new Map()
   const matchedStreetKeys = new Set()
@@ -572,7 +660,11 @@ function joinStreets(place, addresses, osm) {
     const streetName = tags.name
     if (!streetName || !tags.highway) continue
     osmNamed += 1
-    const hit = lookupStreet(index, streetName)
+    const hit = lookupStreet(index, streetName, {
+      preferCities,
+      cityDistanceKm,
+      osmPartsByCity,
+    })
     if (!hit) continue
     const line = lineFromGeometry(element.geometry)
     if (!line) continue
@@ -588,7 +680,8 @@ function joinStreets(place, addresses, osm) {
       properties: {
         kind: 'street',
         placeId: place.id,
-        city: hit.city || place.label,
+        // Always this place — borrowed DTEK rows must not show a neighbor's name in the popup
+        city: place.label,
         group: primary,
         groups: groups.join('|'),
         street: hit.street,
@@ -644,17 +737,38 @@ async function main() {
   const placeMeta = []
   let dtekHouses = 0
 
+  /** @type {Map<string, { elements?: unknown[] }>} */
+  const streetsOsmByPlaceId = new Map()
+  for (const place of activePlaces) {
+    const { buildingsPath, streetsPath } = await ensureOsmFiles(place)
+    streetsOsmByPlaceId.set(place.id, {
+      buildingsPath,
+      streetsPath,
+      buildingsOsm: JSON.parse(await readFile(buildingsPath, 'utf8')),
+      streetsOsm: JSON.parse(await readFile(streetsPath, 'utf8')),
+    })
+  }
+  const osmPartsByCity = osmStreetPartsByCity(
+    activePlaces,
+    new Map([...streetsOsmByPlaceId].map(([id, pack]) => [id, pack.streetsOsm])),
+  )
+
   for (const place of activePlaces) {
     const citySet = new Set(place.dtekCities)
     const addresses = allAddresses.filter((row) => citySet.has(row.city))
+    const streetPool = streetAddressesForPlace(place, activePlaces, allAddresses)
     dtekHouses += addresses.length
 
-    const { buildingsPath, streetsPath } = await ensureOsmFiles(place)
-    const buildingsOsm = JSON.parse(await readFile(buildingsPath, 'utf8'))
-    const streetsOsm = JSON.parse(await readFile(streetsPath, 'utf8'))
+    const pack = streetsOsmByPlaceId.get(place.id)
+    const buildingsOsm = pack.buildingsOsm
+    const streetsOsm = pack.streetsOsm
 
     const buildings = joinBuildings(place, addresses, buildingsOsm)
-    const streets = joinStreets(place, addresses, streetsOsm)
+    const streets = joinStreets(place, streetPool.addresses, streetsOsm, {
+      localCities: streetPool.localCities,
+      cityDistanceKm: streetPool.cityDistanceKm,
+      osmPartsByCity,
+    })
 
     buildingFeatures.push(...buildings.features)
     streetFeatures.push(...streets.features)
