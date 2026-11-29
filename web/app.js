@@ -95,6 +95,23 @@ function focusPlace(placeId, { animate = true, persist = true } = {}) {
   else map.jumpTo({ center, zoom })
 }
 
+function focusDetectedPlace(placeId, userCenter, { animate = true, persist = true } = {}) {
+  const place = placeById.get(placeId) || places[0]
+  if (!place) return
+  activePlaceId = place.id
+  placeSelect.value = place.id
+  placeDock.value = place.id
+  if (persist) localStorage.setItem(PLACE_KEY, place.id)
+  syncDocumentTitle()
+  if (!mapReady) return
+  const center = Array.isArray(userCenter) && userCenter.length === 2
+    ? userCenter
+    : (place.center || [34.61, 48.52])
+  const zoom = Math.min((place.zoom ?? 12) + 1, 15)
+  if (animate) map.flyTo({ center, zoom, essential: true })
+  else map.jumpTo({ center, zoom })
+}
+
 function haversineKm(a, b) {
   const toRad = (deg) => (deg * Math.PI) / 180
   const dLat = toRad(b[1] - a[1])
@@ -126,9 +143,10 @@ function maybeDetectPlace() {
   if (!navigator.geolocation) return
   navigator.geolocation.getCurrentPosition(
     (pos) => {
-      const { place, km } = nearestPlace(pos.coords.longitude, pos.coords.latitude)
+      const userCenter = [pos.coords.longitude, pos.coords.latitude]
+      const { place, km } = nearestPlace(...userCenter)
       if (!place || km > 80) return
-      focusPlace(place.id, { animate: true, persist: true })
+      focusDetectedPlace(place.id, userCenter, { animate: true, persist: true })
     },
     () => {},
     { enableHighAccuracy: false, timeout: 8000, maximumAge: 60_000 },
