@@ -1,17 +1,20 @@
 #!/usr/bin/env node
 /**
- * Join data/dtek-dnem.json with OSM buildings → data/map-kamianske.json
+ * Join data/dtek-dnem.json with per-place OSM buildings → data/map.json
  *
  *   node scripts/build-map.mjs
- *   node scripts/build-map.mjs --osm=data/osm-kamianske.json --dump=data/dtek-dnem.json
+ *   node scripts/build-map.mjs --place=kamianske,auly
+ *   node scripts/build-map.mjs --dump=data/dtek-dnem.json --out=data/map.json
  *
- * OSM file is Overpass JSON (`out geom`) for ways with addr:housenumber.
- * If it is missing, the script downloads Kamianske buildings first.
+ * Each place from scripts/places.mjs is joined separately (addresses filtered by
+ * dtekCities + that place's OSM file) so «Шевченка 1» in two towns cannot collide.
+ * Missing OSM files are downloaded from Overpass for that place's area.
  */
 
 import { access, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { ENABLED_PLACES, resolvePlaces } from './places.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const OVERPASS_ENDPOINTS = [
@@ -20,13 +23,15 @@ const OVERPASS_ENDPOINTS = [
   'https://z.overpass-api.de/api/interpreter',
   'https://overpass.kumi.systems/api/interpreter',
 ]
-const KAMIANSKE_QUERY =
-  '[out:json][timeout:180];area(3602238215)->.a;(way["building"]["addr:housenumber"](area.a););out geom;'
 const OVERPASS_RETRIES = 4
 const OVERPASS_RETRY_STATUSES = new Set([429, 502, 503, 504])
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+function osmQuery(areaId) {
+  return `[out:json][timeout:180];area(${areaId})->.a;(way["building"]["addr:housenumber"](area.a););out geom;`
 }
 
 async function fetchOverpass(query) {
@@ -108,30 +113,6 @@ const PALETTE = [
   '#9b5de5',
   '#f15bb5',
 ]
-
-const STREET_TYPES = new Set([
-  'вулиця',
-  'вул',
-  'проспект',
-  'просп',
-  'провулок',
-  'пров',
-  'бульвар',
-  'бул',
-  'площа',
-  'пл',
-  'майдан',
-  'шосе',
-  'набережна',
-  'наб',
-  'узвіз',
-  'узв',
-  'тупик',
-  'туп',
-  'проїзд',
-  'алея',
-  'квартал',
-])
 
 const STREET_TYPE_CANON = {
   вулиця: 'вул',
@@ -252,24 +233,26 @@ function ringFromGeometry(geometry) {
   return ring
 }
 
-async function ensureOsm(osmPath) {
+async function ensureOsm(place) {
+  const osmPath = path.resolve(ROOT, place.osm.file)
   try {
     await access(osmPath)
-    return
+    return osmPath
   } catch {
-    // file is not there yet
+    // download below
   }
   await mkdir(path.dirname(osmPath), { recursive: true })
-  console.log(`osm: downloading Kamianske buildings → ${path.relative(ROOT, osmPath)}`)
-  const { text, parsed, host } = await fetchOverpass(KAMIANSKE_QUERY)
+  console.log(`osm: downloading ${place.label} buildings → ${path.relative(ROOT, osmPath)}`)
+  const { text, parsed, host } = await fetchOverpass(osmQuery(place.osm.areaId))
   const partial = `${osmPath}.part`
   await writeFile(partial, text)
   await rename(partial, osmPath)
   console.log(`osm: wrote ${parsed.elements.length} buildings from ${host}`)
+  return osmPath
 }
 
 function indexAddresses(addresses) {
-  /** @type {Map<string, {street: string, house: string, parts: ReturnType<typeof streetParts>, groups: Set<string>}[]>} */
+  /** @type {Map<string, {street: string, house: string, city: string, parts: ReturnType<typeof streetParts>, groups: Set<string>}[]>} */
   const byHouse = new Map()
   for (const row of addresses) {
     const parts = streetParts(row.street)
@@ -290,6 +273,7 @@ function indexAddresses(addresses) {
       bucket = {
         street: row.street,
         house: row.house,
+        city: row.city || '',
         parts,
         groups: new Set(),
       }
@@ -321,23 +305,14 @@ function lookupAddress(index, streetName, houseName) {
   return hits[0]
 }
 
-async function main() {
-  const dumpPath = path.resolve(ROOT, arg('dump', 'data/dtek-dnem.json'))
-  const osmPath = path.resolve(ROOT, arg('osm', 'data/osm-kamianske.json'))
-  const outPath = path.resolve(ROOT, arg('out', 'data/map-kamianske.json'))
-
-  await ensureOsm(osmPath)
-  const dump = JSON.parse(await readFile(dumpPath, 'utf8'))
-  const osm = JSON.parse(await readFile(osmPath, 'utf8'))
-  const index = indexAddresses(dump.addresses || [])
-  const elements = osm.elements || []
-
+function joinPlace(place, addresses, osm) {
+  const index = indexAddresses(addresses)
   const features = []
   const onMap = new Map()
   let osmWithAddress = 0
   const matchedKeys = new Set()
 
-  for (const element of elements) {
+  for (const element of osm.elements || []) {
     const tags = element.tags || {}
     const streetName = tags['addr:street']
     const houseName = tags['addr:housenumber']
@@ -348,12 +323,14 @@ async function main() {
     const ring = ringFromGeometry(element.geometry)
     if (!ring) continue
     const groups = [...hit.groups].sort((a, b) => a.localeCompare(b, 'uk', { numeric: true }))
-    matchedKeys.add(`${normStreet(hit.street)}\n${normHouse(houseName)}`)
+    matchedKeys.add(`${place.id}\n${normStreet(hit.street)}\n${normHouse(houseName)}`)
     for (const group of groups) onMap.set(group, (onMap.get(group) || 0) + 1)
     features.push({
       type: 'Feature',
       geometry: { type: 'Polygon', coordinates: [ring] },
       properties: {
+        placeId: place.id,
+        city: hit.city || place.label,
         group: groups[0] ?? null,
         groups: groups.join('|'),
         street: hit.street,
@@ -363,11 +340,70 @@ async function main() {
     })
   }
 
+  return { features, onMap, osmWithAddress, matchedAddresses: matchedKeys.size }
+}
+
+async function main() {
+  const dumpPath = path.resolve(ROOT, arg('dump', 'data/dtek-dnem.json'))
+  const outPath = path.resolve(ROOT, arg('out', 'data/map.json'))
+  const placeArg = arg('place', '')
+
+  const dump = JSON.parse(await readFile(dumpPath, 'utf8'))
+  const allAddresses = dump.addresses || []
+  const citiesInDump = new Set(allAddresses.map((row) => row.city))
+
+  const requested = placeArg ? resolvePlaces(placeArg) : ENABLED_PLACES
+  const activePlaces = requested.filter((place) =>
+    place.dtekCities.some((name) => citiesInDump.has(name)),
+  )
+  if (!activePlaces.length) {
+    throw new Error(
+      placeArg
+        ? `no dumped DTEK addresses for --place=${placeArg}`
+        : 'no dumped DTEK addresses match any enabled place in config/places.json',
+    )
+  }
+
+  const features = []
+  const onMap = new Map()
+  let osmWithAddress = 0
+  let matchedAddresses = 0
+  const placeMeta = []
+  let dtekHouses = 0
+
+  for (const place of activePlaces) {
+    const citySet = new Set(place.dtekCities)
+    const addresses = allAddresses.filter((row) => citySet.has(row.city))
+    dtekHouses += addresses.length
+    const osmPath = await ensureOsm(place)
+    const osm = JSON.parse(await readFile(osmPath, 'utf8'))
+    const joined = joinPlace(place, addresses, osm)
+    features.push(...joined.features)
+    osmWithAddress += joined.osmWithAddress
+    matchedAddresses += joined.matchedAddresses
+    for (const [id, count] of joined.onMap) {
+      onMap.set(id, (onMap.get(id) || 0) + count)
+    }
+    placeMeta.push({
+      id: place.id,
+      label: place.label,
+      center: place.center,
+      zoom: place.zoom,
+      dtekHouses: addresses.length,
+      matchedBuildings: joined.features.length,
+    })
+    console.log(
+      `place ${place.id}: dtek=${addresses.length} osmAddr=${joined.osmWithAddress} matched=${joined.features.length}`,
+    )
+  }
+
   const schedule = dump.schedule || {}
   const today = schedule.today
   const day = today ? schedule.days?.[today] || {} : {}
   const houseCounts = new Map(Object.keys(day).map((id) => [id, 0]))
-  for (const row of dump.addresses || []) {
+  const activeCitySet = new Set(activePlaces.flatMap((place) => place.dtekCities))
+  for (const row of allAddresses) {
+    if (!activeCitySet.has(row.city)) continue
     const ids = row.groups?.length ? row.groups : [row.group].filter(Boolean)
     for (const id of new Set(ids)) houseCounts.set(id, (houseCounts.get(id) || 0) + 1)
   }
@@ -395,24 +431,28 @@ async function main() {
     }
   })
 
+  const defaultPlace = placeMeta.find((place) => place.id === 'kamianske') || placeMeta[0]
   const payload = {
-    city: "Кам'янське",
+    city: defaultPlace?.label || placeMeta.map((place) => place.label).join(', '),
+    defaultPlaceId: defaultPlace?.id || null,
+    places: placeMeta,
     today,
     updatedAt: schedule.updatedAt || dump.meta?.scheduleUpdatedAt || null,
     legend: dump.legend || {},
-    dtekHouses: dump.addresses?.length || 0,
+    dtekHouses,
     dtekStreets: dump.meta?.streetsCount || null,
     osmBuildings: osmWithAddress,
     matchedBuildings: features.length,
-    matchedAddresses: matchedKeys.size,
+    matchedAddresses,
     groups,
     type: 'FeatureCollection',
     features,
   }
 
+  await mkdir(path.dirname(outPath), { recursive: true })
   await writeFile(outPath, JSON.stringify(payload))
   console.log(
-    `wrote ${outPath} buildings=${features.length} matchedAddresses=${matchedKeys.size} osm=${osmWithAddress} dtek=${payload.dtekHouses}`,
+    `wrote ${outPath} places=${placeMeta.length} buildings=${features.length} matchedAddresses=${matchedAddresses} osm=${osmWithAddress} dtek=${dtekHouses}`,
   )
 }
 

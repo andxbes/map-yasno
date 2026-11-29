@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * Static map: http://127.0.0.1:4173
- * Serves web/ and data/map-kamianske.json as /city.json
+ * Serves web/ and the built map JSON as /city.json
+ * Prefers data/map.json, falls back to data/map-kamianske.json.
  */
 
 import { createReadStream } from 'node:fs'
@@ -12,7 +13,10 @@ import { fileURLToPath } from 'node:url'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const WEB = path.join(ROOT, 'web')
-const CITY = path.join(ROOT, 'data', 'map-kamianske.json')
+const MAP_CANDIDATES = [
+  path.join(ROOT, 'data', 'map.json'),
+  path.join(ROOT, 'data', 'map-kamianske.json'),
+]
 const PORT = Number(process.env.PORT || 4173)
 
 const TYPES = {
@@ -23,8 +27,20 @@ const TYPES = {
   '.svg': 'image/svg+xml',
 }
 
-function filePath(urlPath) {
-  if (urlPath === '/city.json') return CITY
+async function resolveCityFile() {
+  for (const full of MAP_CANDIDATES) {
+    try {
+      await access(full)
+      return full
+    } catch {
+      // try next
+    }
+  }
+  return MAP_CANDIDATES[0]
+}
+
+function filePath(urlPath, cityFile) {
+  if (urlPath === '/city.json') return cityFile
   const rel = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '')
   const full = path.resolve(WEB, rel)
   if (!full.startsWith(WEB)) return null
@@ -33,7 +49,8 @@ function filePath(urlPath) {
 
 const server = createServer(async (req, res) => {
   const url = new URL(req.url || '/', 'http://127.0.0.1')
-  const full = filePath(url.pathname)
+  const cityFile = await resolveCityFile()
+  const full = filePath(url.pathname, cityFile)
   if (!full) {
     res.writeHead(403).end()
     return
@@ -47,7 +64,11 @@ const server = createServer(async (req, res) => {
     createReadStream(full).pipe(res)
   } catch {
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
-    res.end(full === CITY ? 'Немає data/map-kamianske.json — спочатку node scripts/build-map.mjs\n' : 'Not found\n')
+    res.end(
+      full === cityFile
+        ? 'Немає data/map.json — спочатку npm run map:build\n'
+        : 'Not found\n',
+    )
   }
 })
 

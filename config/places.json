@@ -1,0 +1,57 @@
+{
+  "_readme": "How to fill this file: see README.md → «Як заповнювати config/places.json». id=latin key; dtekCities=exact DTEK directory names; osm.areaId=3600000000+OSM relation id; center=[lng,lat].",
+  "places": [
+    {
+      "id": "kamianske",
+      "label": "Кам'янське",
+      "enabled": true,
+      "center": [34.61, 48.52],
+      "zoom": 12,
+      "dtekCities": ["м. Кам’янське", "м. Кам'янське"],
+      "osm": {
+        "areaId": 3602238215,
+        "file": "data/osm-kamianske.json"
+      }
+    },
+    {
+      "id": "kryvyi-rih",
+      "label": "Кривий Ріг",
+      "enabled": true,
+      "center": [33.39, 47.91],
+      "zoom": 11,
+      "dtekCities": ["м. Кривий Ріг"],
+      "osm": {
+        "areaId": 3601821193,
+        "file": "data/osm-kryvyi-rih.json"
+      }
+    },
+    {
+      "id": "petrykivka",
+      "label": "Петриківка",
+      "enabled": true,
+      "center": [34.62, 48.72],
+      "zoom": 13,
+      "dtekCities": [
+        "Петриківська ТГ",
+        "смт Петриківка",
+        "с-ще Петриківка"
+      ],
+      "osm": {
+        "areaId": 3617506675,
+        "file": "data/osm-petrykivka.json"
+      }
+    },
+    {
+      "id": "auly",
+      "label": "Аули",
+      "enabled": true,
+      "center": [34.45, 48.54],
+      "zoom": 14,
+      "dtekCities": ["смт Аули", "с-ще Аули"],
+      "osm": {
+        "areaId": 3619652660,
+        "file": "data/osm-auly.json"
+      }
+    }
+  ]
+}

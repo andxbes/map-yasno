@@ -1,0 +1,18 @@
+---
+description: Always update README when behavior, commands, or data pipeline change
+alwaysApply: true
+---
+
+# Keep README in sync
+
+When you change how this project works, update [README.md](README.md) in the same change.
+
+Key triggers:
+
+- new or renamed npm scripts / CLI flags
+- new settlements in `config/places.json` / dump pending|--redo behavior
+- map UI behavior (select, filters, schedule refresh)
+- data file names or checkpoint paths
+- anything that would make a future agent overwrite a newer workflow with an old description
+
+Do not leave the README describing a previous architecture (single-city only, “join not started”, etc.) after you ship the new one.

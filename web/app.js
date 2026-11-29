@@ -12,12 +12,30 @@ const city = await fetch('/city.json').then((res) => {
   return res.json()
 })
 
+const places = Array.isArray(city.places) && city.places.length
+  ? city.places
+  : [
+      {
+        id: 'default',
+        label: city.city || 'Карта',
+        center: [34.61, 48.52],
+        zoom: 12,
+      },
+    ]
+const placeById = new Map(places.map((place) => [place.id, place]))
+const storedPlaceId = localStorage.getItem('map-yasno-place')
+const initialPlace =
+  placeById.get(storedPlaceId) ||
+  placeById.get(city.defaultPlaceId) ||
+  places[0]
+
 const groupById = new Map(city.groups.map((group) => [group.id, group]))
 const selected = new Set()
 let query = ''
 let filterOn = true
 let followNow = true
 let selectedMinute = 0
+let activePlaceId = initialPlace.id
 
 /** Same address set on the map → paired queues (дві лінії), e.g. 6.1 ↔ 16.1. */
 function buildTwins() {
@@ -53,11 +71,41 @@ const twins = buildTwins()
 
 const summary = document.querySelector('#summary')
 const list = document.querySelector('#groups')
+const placeSelect = document.querySelector('#place')
 const horizon = document.querySelector('#horizon')
 const horizonOn = document.querySelector('#horizon-on')
 const horizonClock = document.querySelector('#horizon-clock')
 const horizonRel = document.querySelector('#horizon-rel')
 const baseSummary = `${city.matchedBuildings.toLocaleString('uk')} будинків на карті з ${city.dtekHouses.toLocaleString('uk')} адрес ДТЕК. Графік ${city.today || ''}.`
+
+placeSelect.innerHTML = places
+  .map(
+    (place) =>
+      `<option value="${place.id}"${place.id === activePlaceId ? ' selected' : ''}>${place.label}</option>`,
+  )
+  .join('')
+
+function syncDocumentTitle() {
+  const place = placeById.get(activePlaceId)
+  const label = place?.label || city.city || 'Карта'
+  document.title = `${label} · групи ДТЕК`
+}
+
+function focusPlace(placeId, { animate = true } = {}) {
+  const place = placeById.get(placeId) || places[0]
+  if (!place) return
+  activePlaceId = place.id
+  placeSelect.value = place.id
+  localStorage.setItem('map-yasno-place', place.id)
+  syncDocumentTitle()
+  if (!mapReady) return
+  const center = place.center || [34.61, 48.52]
+  const zoom = place.zoom ?? 12
+  if (animate) map.flyTo({ center, zoom, essential: true })
+  else map.jumpTo({ center, zoom })
+}
+
+syncDocumentTitle()
 
 horizon.min = '0'
 horizon.max = String(DAY_STEPS - 1)
@@ -228,13 +276,19 @@ syncHorizonControls()
 renderList()
 refreshSummary()
 
+let mapReady = false
 const map = new maplibregl.Map({
   container: 'map',
   style: 'https://tiles.openfreemap.org/styles/positron',
-  center: [34.61, 48.52],
-  zoom: 12,
+  center: initialPlace.center || [34.61, 48.52],
+  zoom: initialPlace.zoom ?? 12,
 })
 map.addControl(new maplibregl.NavigationControl(), 'top-right')
+mapReady = true
+
+placeSelect.addEventListener('change', () => {
+  focusPlace(placeSelect.value, { animate: true })
+})
 
 function matchColor() {
   if (selected.size === 1) {
@@ -328,11 +382,7 @@ map.on('style.load', () => {
       'line-width': ['case', ['get', 'multi'], 1.6, 0.6],
     },
   })
-  const bounds = new maplibregl.LngLatBounds()
-  for (const feature of city.features) {
-    for (const point of feature.geometry.coordinates[0]) bounds.extend(point)
-  }
-  if (!bounds.isEmpty()) map.fitBounds(bounds, { padding: 32, maxZoom: 15 })
+  focusPlace(activePlaceId, { animate: false })
 
   map.on('click', 'buildings', (event) => {
     const feature = event.features?.[0]
@@ -344,17 +394,20 @@ map.on('style.load', () => {
           .split('|')
           .filter(Boolean)
     const minute = targetMinute()
-    const status = statusAt(props.group, minute)
+    const cityLine = props.city
+      ? `<div class="sub">${props.city}</div>`
+      : ''
     const lines = groups
       .map((id) => {
         const item = groupById.get(id)
         return `<div><b style="color:${item?.color || '#111'}" title="${id}">${groupLabel(id)}</b> · ${STATUS[statusAt(id, minute)] || 'немає слота'}</div>`
       })
       .join('')
+    const multiNote = groups.length > 1 ? ' · кілька ліній' : ''
     new maplibregl.Popup({ closeButton: false, maxWidth: '280px' })
       .setLngLat(event.lngLat)
       .setHTML(
-        `<div class="popup"><b>${props.street}, ${props.house}</b><div>${lines}</div><div class="sub">${clockLabel(minute)} · ${STATUS[status] || ''}${props.multi ? ' · дві лінії' : ''}</div></div>`,
+        `<div class="popup"><b>${props.street}, ${props.house}</b>${cityLine}<div>${lines}</div><div class="sub">${clockLabel(minute)}${multiNote}</div></div>`,
       )
       .addTo(map)
   })

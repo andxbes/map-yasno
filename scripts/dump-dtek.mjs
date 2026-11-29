@@ -2,17 +2,20 @@
 /**
  * Dump DTEK Dnipro grids (dtek-dnem) address → group, plus today's outage schedule.
  *
- * The shutdowns page already embeds every settlement and street, and the schedule
- * of every group (GPV1.1, …). Houses and their group arrive in one POST per street.
+ * Settlements to collect come from config/places.json (via scripts/places.mjs).
  *
  * Usage:
- *   npm run dump:dtek -- --city="м. Кам’янське" --delayMs=400
- *   npm run dump:dtek -- --city="Кам'янське" --maxStreets=5
- *   npm run dump:dtek -- --city="м. Кам’янське" --phase=schedule
- *   npm run dump:dtek -- --phase=export
+ *   npm run dump:dtek                         # only places not fully loaded yet
+ *   npm run dump:dtek -- --place=auly         # one place (still skips done streets)
+ *   npm run dump:dtek -- --place=auly --redo  # re-walk that place
+ *   npm run dump:dtek -- --redo               # re-walk every enabled place
+ *   npm run dump:status                       # coverage from checkpoint
+ *   npm run dump:dtek -- --phase=schedule
+ *   npm run dump:dtek -- --city="м. Кам’янське"   # ad-hoc substring (no config)
  *
- * --city is a case-insensitive substring (apostrophes are folded).
- * Omit it only for --phase=schedule|export. A full region is ~17k street requests.
+ * Default: only pending streets for incomplete places in the config.
+ * Address → group stays in the checkpoint until --redo / --reset=houses.
+ * phase=schedule only refreshes today's slots.
  *
  * The site sits behind Incapsula, so the script opens it in headless Chrome
  * (google-chrome-stable, or CHROME_PATH) and talks to the page from there.
@@ -26,6 +29,14 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import {
+  coverageForPlaces,
+  dtekCitiesForPlaces,
+  ENABLED_PLACES,
+  formatCoverageLine,
+  PLACES_CONFIG_PATH,
+  resolvePlaces,
+} from './places.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(__dirname, '..')
@@ -36,10 +47,12 @@ const PAGE = 'https://www.dtek-dnem.com.ua/ua/shutdowns'
 function parseArgs(argv) {
   const out = {
     city: '',
+    place: '', // empty = all enabled from config
     delayMs: 400,
-    phase: 'all', // houses | schedule | export | all
+    phase: 'all', // houses | schedule | export | status | all
     maxStreets: 0,
     reset: null, // houses | all
+    redo: false, // re-walk selected places (scoped reset of doneStreets)
   }
   for (const raw of argv) {
     if (!raw.startsWith('--')) continue
@@ -47,10 +60,12 @@ function parseArgs(argv) {
     const k = raw.slice(2, eq === -1 ? undefined : eq)
     const v = eq === -1 ? '' : raw.slice(eq + 1)
     if (k === 'city') out.city = v
+    else if (k === 'place') out.place = v
     else if (k === 'delayMs') out.delayMs = Number(v)
     else if (k === 'phase') out.phase = v
     else if (k === 'maxStreets') out.maxStreets = Number(v)
     else if (k === 'reset') out.reset = v
+    else if (k === 'redo') out.redo = v === '' || v === '1' || v === 'true'
   }
   return out
 }
@@ -144,14 +159,41 @@ async function saveCheckpoint(state) {
 
 function applyReset(state, reset) {
   if (!reset) return
-  if (reset === 'all' || reset === 'houses') {
+  if (reset === 'all') {
     state.housesByStreet = {}
     state.doneStreets = []
     state.stats.streetQueries = 0
-    console.log(reset === 'all' ? 'reset: houses + schedule will refresh' : 'reset: houses')
+    console.log('reset: houses + schedule will refresh')
+  } else if (reset === 'houses') {
+    // Keep housesByStreet so a re-walk can log group-drift against the previous answer.
+    state.doneStreets = []
+    state.stats.streetQueries = 0
+    console.log('reset: will re-walk streets (previous groups kept for drift check)')
   } else {
     console.warn(`unknown --reset=${reset}, ignored`)
   }
+}
+
+/** Clear doneStreets only for the DTEK city names of the given places (keep old houses for drift). */
+function redoPlaces(state, places) {
+  const citySet = new Set(places.flatMap((place) => place.dtekCities))
+  const before = state.doneStreets.length
+  state.doneStreets = state.doneStreets.filter((key) => !citySet.has(key.split('\n')[0]))
+  state.stats.streetQueries = 0
+  console.log(
+    `redo: ${places.map((place) => place.id).join(', ')} · cleared ${before - state.doneStreets.length} done streets (groups kept for drift)`,
+  )
+}
+
+function printStatus(state, places) {
+  console.log(`places config: ${PLACES_CONFIG_PATH}`)
+  console.log(`checkpoint streetsByCity=${Object.keys(state.streetsByCity || {}).length}`)
+  const rows = coverageForPlaces(places, state)
+  for (const row of rows) console.log(`  ${formatCoverageLine(row)}`)
+  const pending = rows.filter((row) => !row.complete)
+  const complete = rows.filter((row) => row.complete)
+  console.log(`summary: ${complete.length} complete, ${pending.length} need dump`)
+  return { rows, pending, complete }
 }
 
 /**
@@ -233,6 +275,32 @@ function selectCities(streetsByCity, query) {
   const exact = names.filter((name) => normName(name) === needle)
   if (exact.length) return exact
   return names.filter((name) => normName(name).includes(needle))
+}
+
+function groupsKey(row) {
+  const groups = row?.groups?.length ? [...row.groups].sort() : []
+  return groups.join('|')
+}
+
+/** Compare previous checkpoint rows with a fresh getHomeNum answer. */
+function reportGroupDrift(label, previous, next) {
+  if (!previous?.length) return 0
+  const before = new Map(previous.map((row) => [String(row.house), groupsKey(row)]))
+  let changed = 0
+  const samples = []
+  for (const row of next) {
+    const house = String(row.house)
+    if (!before.has(house)) continue
+    const was = before.get(house)
+    const now = groupsKey(row)
+    if (was === now) continue
+    changed += 1
+    if (samples.length < 5) samples.push(`${house}: ${was || '∅'} → ${now || '∅'}`)
+  }
+  if (changed) {
+    statusWarn(`group-drift: ${label} · ${changed} house(s) changed · ${samples.join('; ')}`)
+  }
+  return changed
 }
 
 function chromeBin() {
@@ -508,6 +576,7 @@ async function dumpHouses(state, session, cities, opts) {
     }
     state.stats.streetQueries += 1
     const rows = housesFromAnswer(answer)
+    reportGroupDrift(label, state.housesByStreet[job.key], rows)
     state.housesByStreet[job.key] = rows
     done.add(job.key)
     state.doneStreets = [...done]
@@ -610,19 +679,33 @@ async function exportResult(state) {
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2))
+  const wantsStatus = opts.phase === 'status'
   const wantsHouses = opts.phase === 'all' || opts.phase === 'houses'
   const wantsPage = opts.phase === 'all' || opts.phase === 'houses' || opts.phase === 'schedule'
-  if (wantsHouses && !opts.city) {
-    console.error(
-      'Need --city=… so this does not walk every street in the region. Example: npm run dump:dtek -- --city="м. Кам’янське"',
-    )
-    process.exit(1)
-  }
 
   await mkdir(DATA_DIR, { recursive: true })
   let state = (await loadCheckpoint()) || emptyState()
   state.stats ??= { requests: 0, streetQueries: 0, errors: 0 }
+
+  // Config places unless --city=… (ad-hoc substring outside the registry).
+  const usingConfig = !opts.city
+  const selectedPlaces = usingConfig
+    ? resolvePlaces(opts.place || 'all')
+    : []
+
+  if (wantsStatus) {
+    printStatus(state, selectedPlaces.length ? selectedPlaces : ENABLED_PLACES)
+    return
+  }
+
   applyReset(state, opts.reset)
+  if (opts.redo) {
+    if (!usingConfig || !selectedPlaces.length) {
+      throw new Error('--redo needs config places (omit --city, use --place=… or default all)')
+    }
+    redoPlaces(state, selectedPlaces)
+    await saveCheckpoint(state)
+  }
 
   let session = null
   try {
@@ -642,23 +725,57 @@ async function main() {
       )
 
       if (wantsHouses) {
-        const cities = selectCities(state.streetsByCity, opts.city)
-        if (!cities.length) {
-          throw new Error(`no city matched ${JSON.stringify(opts.city)}`)
+        let cities = []
+        let placesForDump = selectedPlaces
+
+        if (usingConfig) {
+          const coverage = printStatus(state, selectedPlaces)
+          // Default: only incomplete places. --redo / --reset=houses already cleared done → all selected pending.
+          placesForDump = opts.redo || opts.reset === 'houses' || opts.reset === 'all'
+            ? selectedPlaces
+            : coverage.pending.map((row) => row.place)
+
+          if (!placesForDump.length) {
+            console.log('nothing to dump: all selected places are complete (use --redo to re-walk)')
+          } else {
+            console.log(
+              `dump places: ${placesForDump.map((place) => place.id).join(', ')} (from ${path.relative(ROOT, PLACES_CONFIG_PATH)})`,
+            )
+            const { matched, missing } = dtekCitiesForPlaces(state.streetsByCity, placesForDump)
+            if (missing.length) {
+              console.warn(`place: no DTEK names found for ${missing.join(', ')}`)
+            }
+            cities = matched
+          }
+        } else {
+          cities = selectCities(state.streetsByCity, opts.city)
         }
-        const queued = cities.reduce(
-          (n, city) => n + (state.streetsByCity[city]?.length ?? 0),
-          0,
-        )
-        console.log(
-          `match ${cities.length} ${cities.length === 1 ? 'city' : 'cities'} (${queued} streets): ${cities.join(', ')}`,
-        )
-        await dumpHouses(state, session, cities, opts)
+
+        if (placesForDump.length || !usingConfig) {
+          if (!cities.length) {
+            throw new Error(
+              usingConfig
+                ? `no DTEK cities for places ${placesForDump.map((place) => place.id).join(',') || '(none)'}`
+                : `no city matched ${JSON.stringify(opts.city)}`,
+            )
+          }
+          const queued = cities.reduce(
+            (n, city) => n + (state.streetsByCity[city]?.length ?? 0),
+            0,
+          )
+          console.log(
+            `match ${cities.length} ${cities.length === 1 ? 'city' : 'cities'} (${queued} streets): ${cities.join(', ')}`,
+          )
+          await dumpHouses(state, session, cities, opts)
+        }
       }
     }
 
     if (opts.phase === 'all' || opts.phase === 'export' || opts.phase === 'schedule') {
       await exportResult(state)
+    }
+    if (usingConfig && wantsHouses) {
+      printStatus(state, selectedPlaces.length ? selectedPlaces : ENABLED_PLACES)
     }
     console.log('stats', state.stats)
   } finally {
