@@ -10,12 +10,13 @@
  *   npm run dump:dtek -- --place=auly --redo  # re-walk that place
  *   npm run dump:dtek -- --redo               # re-walk every enabled place
  *   npm run dump:status                       # coverage from checkpoint
+ *   npm run dump:houses                           # --phase=houses --redo (refresh groups)
  *   npm run dump:dtek -- --phase=schedule
  *   npm run dump:dtek -- --city="м. Кам’янське"   # ad-hoc substring (no config)
  *
  * Default: only pending streets for incomplete places in the config.
- * Address → group stays in the checkpoint until --redo / --reset=houses.
- * phase=schedule only refreshes today's slots.
+ * Address → group comes from getHomeNum (sub_type_reason) and stays until
+ * --redo / dump:houses / --reset=houses. phase=schedule only refreshes slots.
  *
  * The site sits behind Incapsula, so the script opens it in headless Chrome
  * (google-chrome-stable, or CHROME_PATH) and talks to the page from there.
@@ -277,30 +278,70 @@ function selectCities(streetsByCity, query) {
   return names.filter((name) => normName(name).includes(needle))
 }
 
+/** Set identity — order of multi groups does not count as a change. */
 function groupsKey(row) {
   const groups = row?.groups?.length ? [...row.groups].sort() : []
   return groups.join('|')
 }
 
-/** Compare previous checkpoint rows with a fresh getHomeNum answer. */
-function reportGroupDrift(label, previous, next) {
-  if (!previous?.length) return 0
-  const before = new Map(previous.map((row) => [String(row.house), groupsKey(row)]))
-  let changed = 0
-  const samples = []
+function groupsLabel(row) {
+  return row?.groups?.length ? row.groups.join('|') : ''
+}
+
+function csvEscape(value) {
+  const text = String(value ?? '')
+  if (/[",\n\r]/.test(text)) return `"${text.replace(/"/g, '""')}"`
+  return text
+}
+
+/**
+ * Compare previous checkpoint rows with a fresh getHomeNum answer.
+ * Reordering the same multi-group set is ignored.
+ */
+function collectGroupDrift(city, street, previous, next) {
+  if (!previous?.length) return []
+  const before = new Map(previous.map((row) => [String(row.house), row]))
+  const rows = []
   for (const row of next) {
     const house = String(row.house)
-    if (!before.has(house)) continue
-    const was = before.get(house)
-    const now = groupsKey(row)
-    if (was === now) continue
-    changed += 1
-    if (samples.length < 5) samples.push(`${house}: ${was || '∅'} → ${now || '∅'}`)
+    const prev = before.get(house)
+    if (!prev) continue
+    if (groupsKey(prev) === groupsKey(row)) continue
+    rows.push({
+      city,
+      street,
+      house,
+      groupsWas: groupsLabel(prev),
+      groupsNow: groupsLabel(row),
+    })
   }
-  if (changed) {
-    statusWarn(`group-drift: ${label} · ${changed} house(s) changed · ${samples.join('; ')}`)
+  return rows
+}
+
+async function writeGroupDriftCsv(rows) {
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')
+  const outPath = path.join(DATA_DIR, `group-drift-${stamp}.csv`)
+  const lines = [
+    'city,street,house,groups_was,groups_now',
+    ...rows.map((row) =>
+      [row.city, row.street, row.house, row.groupsWas, row.groupsNow]
+        .map(csvEscape)
+        .join(','),
+    ),
+  ]
+  await writeFile(outPath, `${lines.join('\n')}\n`, 'utf8')
+  return outPath
+}
+
+function summarizeGroupDrift(rows) {
+  /** @type {Map<string, number>} */
+  const byStreet = new Map()
+  for (const row of rows) {
+    const key = `${row.city}\n${row.street}`
+    byStreet.set(key, (byStreet.get(key) || 0) + 1)
   }
-  return changed
+  const streets = [...byStreet.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'uk'))
+  return { streetCount: streets.length, streets }
 }
 
 function chromeBin() {
@@ -540,6 +581,8 @@ async function dumpHouses(state, session, cities, opts) {
   let finished = [...done].filter((key) => cities.includes(key.split('\n')[0])).length
   const total = finished + jobs.length
   let houses = countHouses(state)
+  /** @type {{ city: string, street: string, house: string, groupsWas: string, groupsNow: string }[]} */
+  const driftRows = []
   console.log(
     `dtek houses: cities=${cities.length}, todo=${jobs.length}, already done=${finished}, houses=${houses}`,
   )
@@ -576,7 +619,16 @@ async function dumpHouses(state, session, cities, opts) {
     }
     state.stats.streetQueries += 1
     const rows = housesFromAnswer(answer)
-    reportGroupDrift(label, state.housesByStreet[job.key], rows)
+    const drifted = collectGroupDrift(job.city, job.street, state.housesByStreet[job.key], rows)
+    if (drifted.length) {
+      driftRows.push(...drifted)
+      statusWarn(
+        `group-drift: ${label} · ${drifted.length} house(s) · ${drifted
+          .slice(0, 5)
+          .map((row) => `${row.house}: ${row.groupsWas || '∅'} → ${row.groupsNow || '∅'}`)
+          .join('; ')}`,
+      )
+    }
     state.housesByStreet[job.key] = rows
     done.add(job.key)
     state.doneStreets = [...done]
@@ -598,6 +650,23 @@ async function dumpHouses(state, session, cities, opts) {
   state.meta.updatedAt = new Date().toISOString()
   await saveCheckpoint(state)
   finishStatus(`dtek houses done: ${finished}/${total} streets, houses=${countHouses(state)}`)
+
+  if (!driftRows.length) {
+    console.log('group-drift: no set changes (multi-group reorders ignored)')
+    return
+  }
+  const summary = summarizeGroupDrift(driftRows)
+  const csvPath = await writeGroupDriftCsv(driftRows)
+  console.log(
+    `group-drift: ${driftRows.length} house(s) on ${summary.streetCount} street(s) → ${path.relative(ROOT, csvPath)}`,
+  )
+  for (const [key, count] of summary.streets.slice(0, 40)) {
+    const [city, street] = key.split('\n')
+    console.log(`  ${city} · ${street || '(без вулиці)'}: ${count}`)
+  }
+  if (summary.streets.length > 40) {
+    console.log(`  … +${summary.streets.length - 40} more streets`)
+  }
 }
 
 function countHouses(state) {
@@ -771,7 +840,12 @@ async function main() {
       }
     }
 
-    if (opts.phase === 'all' || opts.phase === 'export' || opts.phase === 'schedule') {
+    if (
+      opts.phase === 'all' ||
+      opts.phase === 'export' ||
+      opts.phase === 'schedule' ||
+      opts.phase === 'houses'
+    ) {
       await exportResult(state)
     }
     if (usingConfig && wantsHouses) {

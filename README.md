@@ -26,22 +26,32 @@ npm run map         # http://127.0.0.1:4173
 npm run map:refresh   # dump:schedule + map:build
 ```
 
+Повторно обійти будинки й оновити групи, якщо ДТЕК їх змінив (окремо від `map:build`):
+
+```bash
+npm run dump:houses
+```
+
+Група береться з відповіді `getHomeNum` (`sub_type_reason`). Скрипт перезаписує `housesByStreet`, експортує `dtek-dnem.json`. Якщо набір груп у будинка змінився — рядок у `data/group-drift-*.csv` (`city,street,house,groups_was,groups_now`) і підсумок по вулицях у лог. **Перестановка** тих самих multi-груп місцями не вважається зміною. Після цього, щоб побачити на карті: `npm run map:build`.
+
+Один НП: `npm run dump:dtek -- --place=auly --phase=houses --redo`.
+
 ---
 
 ## Два TTL (важливо)
 
 | Що | Звідки | Команда | Коли |
 |----|--------|---------|------|
-| Адреса → група (`GPV…`) | POST `getHomeNum` по кожній вулиці | `npm run dump:dtek -- --place=…` | **рідко** (один раз на НП, або коли свідомо перезбираєш довідник) |
-| Розклад груп на сьогодні | сторінка shutdowns (без обходу вулиць) | `npm run map:refresh` або `dump:dtek -- --phase=schedule` | щодня / за потреби |
-| Контури будинків + join | Overpass OSM + матч адреси | частина `map:build` | після нового place або зміни адрес |
+| Адреса → група (`GPV…`) | POST `getHomeNum` (`sub_type_reason`) | `npm run dump:houses` | **рідко** (підозра на drift) |
+| Розклад груп на сьогодні | сторінка shutdowns (без обходу вулиць) | `npm run map:refresh` | щодня / за потреби |
+| Контури будинків + join | Overpass OSM + матч адреси | `npm run map:build` | після нового place / після `dump:houses` |
 
-**`map:refresh` не збирає адреси заново.** Він оновлює слоти в checkpoint/експорті і перезбирає GeoJSON з уже збережених груп. Група будинку живе в checkpoint (`housesByStreet`), доки не зробиш повторний `phase=houses` (зазвичай з `--reset=houses`).
+**`map:refresh` не збирає адреси заново.** Група будинку живе в checkpoint, доки не зробиш `dump:houses`.
 
 ### Чому група «стрибала» (13.1 ↔ інша)
 
 1. Багато адрес на **двох лініях** (`multi`, ~тисячі в Кам’янському) — наприклад близнюки `GPV6.1` ↔ `GPV16.1`. На карті колір береться з першої групи в списку; у попапі показуються **усі**.
-2. Повторний обхід вулиць може змінити порядок/`sub_type_reason` з боку ДТЕК. Скрипт тоді пише `group-drift: …` (порівняння з попередньою відповіддю в checkpoint).
+2. Повторний обхід вулиць може змінити `sub_type_reason` з боку ДТЕК. Скрипт тоді пише `group-drift: …` і CSV (порівняння з попередньою відповіддю в checkpoint; reorder multi-груп ігнорується).
 3. Оновлення лише розкладу **не** змінює прив’язку адреса → група.
 
 ---
@@ -186,8 +196,9 @@ npm run dump:dtek -- --place=auly --redo   # перезібрати лише А�
 | `npm run dump:dtek` | дамп адрес з `config/places.json` (за замовч. лише pending) |
 | `npm run dump:status` | покриття place’ів у checkpoint |
 | `npm run dump:schedule` | лише розклад |
+| `npm run dump:houses` | повторний обхід вулиць: оновити групи (+ export + `data/group-drift-*.csv`); карта окремо через `map:build` |
 | `npm run map:build` | OSM + join → `data/map.json` |
-| `npm run map:refresh` | розклад + `map:build` |
+| `npm run map:refresh` | розклад + `map:build` (адреси не чіпає) |
 | `npm run map` | локальний сервер `web/` + `/city.json` |
 | `npm run dump:city` | окремий дослідницький дамп Yasno API (не основний пайплайн карти) |
 
@@ -217,6 +228,7 @@ npm run dump:dtek -- --place=auly --redo   # перезібрати лише А�
 |------|-------------|
 | `data/checkpoint-dtek-dnem.json` | прогрес / resume дампу |
 | `data/dtek-dnem.json` | адреси + групи + розклад (усі зібрані НП разом) |
+| `data/group-drift-*.csv` | після `dump:houses`: місто, вулиця, будинок, групи було/стало |
 | `data/osm-{place}.json` | сирий Overpass по place |
 | `data/map.json` | GeoJSON для UI + `places` + `groups` |
 

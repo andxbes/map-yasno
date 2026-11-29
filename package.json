@@ -4,10 +4,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dump:city": "node scripts/dump-city.mjs",
     "dump:dtek": "node scripts/dump-dtek.mjs",
     "dump:status": "node scripts/dump-dtek.mjs --phase=status",
     "dump:schedule": "node scripts/dump-dtek.mjs --phase=schedule",
+    "dump:houses": "node scripts/dump-dtek.mjs --phase=houses --redo",
     "map:build": "node scripts/build-map.mjs",
     "map:refresh": "npm run dump:schedule && npm run map:build",
     "map": "node scripts/serve-map.mjs"
