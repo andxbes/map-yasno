@@ -565,14 +565,14 @@ map.on('style.load', () => {
     type: 'geojson',
     data: { type: 'FeatureCollection', features: streetFeatures },
   })
-  // Street corridors under buildings — fill so villages are readable without OSM footprints
+  // Streets under buildings: corridors for coverage, houses on top with clearer outlines
   map.addLayer({
     id: 'streets',
     type: 'fill',
     source: 'streets',
     paint: {
       'fill-color': matchColor(),
-      'fill-opacity': 0.55,
+      'fill-opacity': 0.38,
     },
   })
   map.addLayer({
@@ -582,7 +582,7 @@ map.on('style.load', () => {
     paint: {
       'line-color': ['case', ['get', 'multi'], '#111', '#fff'],
       'line-width': 1,
-      'line-opacity': 0.7,
+      'line-opacity': 0.55,
     },
   })
 
@@ -596,7 +596,7 @@ map.on('style.load', () => {
     source: 'buildings',
     paint: {
       'fill-color': matchColor(),
-      'fill-opacity': 0.82,
+      'fill-opacity': 0.88,
     },
   })
   map.addLayer({
@@ -605,26 +605,23 @@ map.on('style.load', () => {
     source: 'buildings',
     paint: {
       'line-color': ['case', ['get', 'multi'], '#111', '#fff'],
-      'line-width': ['case', ['get', 'multi'], 1.6, 0.6],
+      'line-width': ['case', ['get', 'multi'], 1.8, 1.1],
     },
   })
   focusPlace(activePlaceId, { animate: false, persist: Boolean(storedPlaceId) })
   maybeDetectPlace()
   applyFilter()
 
-  for (const layerId of ['buildings', 'streets']) {
-    map.on('click', layerId, (event) => {
-      const feature = event.features?.[0]
-      if (!feature) return
-      showFeaturePopup(feature, event.lngLat)
-    })
-    map.on('mouseenter', layerId, () => {
-      map.getCanvas().style.cursor = 'pointer'
-    })
-    map.on('mouseleave', layerId, () => {
-      map.getCanvas().style.cursor = ''
-    })
-  }
+  const hitLayers = ['buildings', 'streets']
+  map.on('click', (event) => {
+    const feature = map.queryRenderedFeatures(event.point, { layers: hitLayers })[0]
+    if (!feature) return
+    showFeaturePopup(feature, event.lngLat)
+  })
+  map.on('mousemove', (event) => {
+    const hit = map.queryRenderedFeatures(event.point, { layers: hitLayers }).length > 0
+    map.getCanvas().style.cursor = hit ? 'pointer' : ''
+  })
 })
 
 queueMicrotask(() => {
