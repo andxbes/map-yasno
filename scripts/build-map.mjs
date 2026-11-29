@@ -30,8 +30,16 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-function osmQuery(areaId) {
-  return `[out:json][timeout:180];area(${areaId})->.a;(way["building"]["addr:housenumber"](area.a););out geom;`
+function osmQuery(place) {
+  if (Number.isFinite(place.osm.areaId)) {
+    return `[out:json][timeout:180];area(${place.osm.areaId})->.a;(way["building"]["addr:housenumber"](area.a););out geom;`
+  }
+  const [west, south, east, north] = place.osm.bbox
+  return `[out:json][timeout:180];(way["building"]["addr:housenumber"](${south},${west},${north},${east}););out geom;`
+}
+
+function roundCoord(value) {
+  return Math.round(Number(value) * 1e5) / 1e5
 }
 
 async function fetchOverpass(query) {
@@ -243,7 +251,7 @@ async function ensureOsm(place) {
   }
   await mkdir(path.dirname(osmPath), { recursive: true })
   console.log(`osm: downloading ${place.label} buildings → ${path.relative(ROOT, osmPath)}`)
-  const { text, parsed, host } = await fetchOverpass(osmQuery(place.osm.areaId))
+  const { text, parsed, host } = await fetchOverpass(osmQuery(place))
   const partial = `${osmPath}.part`
   await writeFile(partial, text)
   await rename(partial, osmPath)
@@ -327,7 +335,10 @@ function joinPlace(place, addresses, osm) {
     for (const group of groups) onMap.set(group, (onMap.get(group) || 0) + 1)
     features.push({
       type: 'Feature',
-      geometry: { type: 'Polygon', coordinates: [ring] },
+      geometry: {
+        type: 'Polygon',
+        coordinates: [ring.map(([lng, lat]) => [roundCoord(lng), roundCoord(lat)])],
+      },
       properties: {
         placeId: place.id,
         city: hit.city || place.label,

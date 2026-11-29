@@ -2,22 +2,31 @@
 <html lang="uk">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>Групи ДТЕК</title>
     <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" />
     <link rel="stylesheet" href="/style.css" />
   </head>
   <body>
-    <aside id="panel">
-      <header>
+    <main id="map"></main>
+
+    <button type="button" id="panel-open" class="fab" aria-controls="panel" aria-expanded="false" title="Усі групи">
+      Групи
+    </button>
+
+    <aside id="panel" aria-hidden="false">
+      <div class="panel-top">
         <p class="kicker">ДТЕК ДнЕМ</p>
+        <button type="button" id="panel-close" class="panel-close" aria-label="Закрити">×</button>
+      </div>
+      <header>
         <label class="place-label" for="place">
           <span class="place-caption">Населений пункт</span>
           <select id="place" aria-label="Центр карти"></select>
         </label>
         <p id="summary" class="summary">Завантаження…</p>
       </header>
-      <div class="horizon">
+      <div class="horizon" data-horizon>
         <div class="horizon-head">
           <label class="horizon-toggle">
             <input type="checkbox" id="horizon-on" checked />
@@ -27,15 +36,19 @@
             —
           </button>
         </div>
-        <input
-          id="horizon"
-          type="range"
-          min="0"
-          max="143"
-          step="1"
-          value="0"
-          aria-label="Час на графіку, крок 10 хвилин"
-        />
+        <div class="horizon-row">
+          <button type="button" class="horizon-nudge" data-nudge="-1" aria-label="Мінус 10 хвилин">−</button>
+          <input
+            id="horizon"
+            type="range"
+            min="0"
+            max="143"
+            step="1"
+            value="0"
+            aria-label="Час на графіку, крок 10 хвилин"
+          />
+          <button type="button" class="horizon-nudge" data-nudge="1" aria-label="Плюс 10 хвилин">+</button>
+        </div>
         <div class="horizon-meta">
           <span>00:00</span>
           <span id="horizon-rel">зараз</span>
@@ -48,7 +61,32 @@
       </div>
       <ul id="groups"></ul>
     </aside>
-    <main id="map"></main>
+    <div id="panel-backdrop" hidden></div>
+
+    <div id="dock" class="dock">
+      <label class="dock-place" for="place-dock">
+        <select id="place-dock" aria-label="Населений пункт"></select>
+      </label>
+      <div class="dock-horizon" data-horizon>
+        <div class="horizon-row">
+          <button type="button" class="horizon-nudge" data-nudge="-1" aria-label="Мінус 10 хвилин">−</button>
+          <input
+            id="horizon-dock"
+            type="range"
+            min="0"
+            max="143"
+            step="1"
+            value="0"
+            aria-label="Час на графіку"
+          />
+          <button type="button" class="horizon-nudge" data-nudge="1" aria-label="Плюс 10 хвилин">+</button>
+          <button type="button" id="horizon-clock-dock" class="horizon-clock" title="Зараз">—</button>
+        </div>
+        <p id="horizon-rel-dock" class="dock-rel">зараз</p>
+      </div>
+      <div id="light-groups" class="light-groups" aria-label="Групи зі світлом зараз"></div>
+    </div>
+
     <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
     <script src="/app.js" type="module"></script>
   </body>

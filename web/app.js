@@ -6,6 +6,25 @@ const STATUS = {
 
 const STEP_MIN = 10
 const DAY_STEPS = (24 * 60) / STEP_MIN
+const PLACE_KEY = 'map-yasno-place'
+
+const summary = document.querySelector('#summary')
+const list = document.querySelector('#groups')
+const placeSelect = document.querySelector('#place')
+const placeDock = document.querySelector('#place-dock')
+const horizon = document.querySelector('#horizon')
+const horizonDock = document.querySelector('#horizon-dock')
+const horizonOn = document.querySelector('#horizon-on')
+const horizonClock = document.querySelector('#horizon-clock')
+const horizonClockDock = document.querySelector('#horizon-clock-dock')
+const horizonRel = document.querySelector('#horizon-rel')
+const horizonRelDock = document.querySelector('#horizon-rel-dock')
+const lightGroups = document.querySelector('#light-groups')
+const panelOpen = document.querySelector('#panel-open')
+const panelClose = document.querySelector('#panel-close')
+const panelBackdrop = document.querySelector('#panel-backdrop')
+
+summary.textContent = 'Завантаження карти…'
 
 const city = await fetch('/city.json').then((res) => {
   if (!res.ok) throw new Error('city.json')
@@ -23,11 +42,11 @@ const places = Array.isArray(city.places) && city.places.length
       },
     ]
 const placeById = new Map(places.map((place) => [place.id, place]))
-const storedPlaceId = localStorage.getItem('map-yasno-place')
-const initialPlace =
-  placeById.get(storedPlaceId) ||
-  placeById.get(city.defaultPlaceId) ||
-  places[0]
+const storedPlaceId = localStorage.getItem(PLACE_KEY)
+let activePlaceId =
+  (placeById.has(storedPlaceId) && storedPlaceId) ||
+  city.defaultPlaceId ||
+  places[0].id
 
 const groupById = new Map(city.groups.map((group) => [group.id, group]))
 const selected = new Set()
@@ -35,9 +54,83 @@ let query = ''
 let filterOn = true
 let followNow = true
 let selectedMinute = 0
-let activePlaceId = initialPlace.id
+let twins = new Map()
+let mapReady = false
 
-/** Same address set on the map → paired queues (дві лінії), e.g. 6.1 ↔ 16.1. */
+const baseSummary = `${city.matchedBuildings.toLocaleString('uk')} будинків на карті з ${city.dtekHouses.toLocaleString('uk')} адрес ДТЕК. Графік ${city.today || ''}.`
+
+function fillPlaceSelects() {
+  const html = places
+    .map(
+      (place) =>
+        `<option value="${place.id}"${place.id === activePlaceId ? ' selected' : ''}>${place.label}</option>`,
+    )
+    .join('')
+  placeSelect.innerHTML = html
+  placeDock.innerHTML = html
+}
+
+function syncDocumentTitle() {
+  const place = placeById.get(activePlaceId)
+  document.title = `${place?.label || city.city || 'Карта'} · групи ДТЕК`
+}
+
+function focusPlace(placeId, { animate = true, persist = true } = {}) {
+  const place = placeById.get(placeId) || places[0]
+  if (!place) return
+  activePlaceId = place.id
+  placeSelect.value = place.id
+  placeDock.value = place.id
+  if (persist) localStorage.setItem(PLACE_KEY, place.id)
+  syncDocumentTitle()
+  if (!mapReady) return
+  const center = place.center || [34.61, 48.52]
+  const zoom = place.zoom ?? 12
+  if (animate) map.flyTo({ center, zoom, essential: true })
+  else map.jumpTo({ center, zoom })
+}
+
+function haversineKm(a, b) {
+  const toRad = (deg) => (deg * Math.PI) / 180
+  const dLat = toRad(b[1] - a[1])
+  const dLng = toRad(b[0] - a[0])
+  const lat1 = toRad(a[1])
+  const lat2 = toRad(b[1])
+  const h =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLng / 2) ** 2
+  return 6371 * 2 * Math.asin(Math.sqrt(h))
+}
+
+function nearestPlace(lng, lat) {
+  let best = places[0]
+  let bestKm = Infinity
+  for (const place of places) {
+    const center = place.center || [34.61, 48.52]
+    const km = haversineKm([lng, lat], center)
+    if (km < bestKm) {
+      bestKm = km
+      best = place
+    }
+  }
+  return { place: best, km: bestKm }
+}
+
+function maybeDetectPlace() {
+  if (storedPlaceId && placeById.has(storedPlaceId)) return
+  if (!navigator.geolocation) return
+  navigator.geolocation.getCurrentPosition(
+    (pos) => {
+      const { place, km } = nearestPlace(pos.coords.longitude, pos.coords.latitude)
+      if (!place || km > 80) return
+      focusPlace(place.id, { animate: true, persist: true })
+    },
+    () => {},
+    { enableHighAccuracy: false, timeout: 8000, maximumAge: 60_000 },
+  )
+}
+
+/** Same address set on the map → paired queues (дві лінії). Deferred so first paint isn't blocked. */
 function buildTwins() {
   const sets = new Map(city.groups.map((group) => [group.id, new Set()]))
   for (const [index, feature] of city.features.entries()) {
@@ -45,7 +138,7 @@ function buildTwins() {
       sets.get(id)?.add(index)
     }
   }
-  const twins = new Map()
+  const next = new Map()
   const ids = city.groups.map((group) => group.id)
   for (let i = 0; i < ids.length; i += 1) {
     for (let j = i + 1; j < ids.length; j += 1) {
@@ -60,57 +153,13 @@ function buildTwins() {
         }
       }
       if (!same) continue
-      twins.set(ids[i], ids[j])
-      twins.set(ids[j], ids[i])
+      next.set(ids[i], ids[j])
+      next.set(ids[j], ids[i])
     }
   }
-  return twins
+  twins = next
+  renderList()
 }
-
-const twins = buildTwins()
-
-const summary = document.querySelector('#summary')
-const list = document.querySelector('#groups')
-const placeSelect = document.querySelector('#place')
-const horizon = document.querySelector('#horizon')
-const horizonOn = document.querySelector('#horizon-on')
-const horizonClock = document.querySelector('#horizon-clock')
-const horizonRel = document.querySelector('#horizon-rel')
-const baseSummary = `${city.matchedBuildings.toLocaleString('uk')} будинків на карті з ${city.dtekHouses.toLocaleString('uk')} адрес ДТЕК. Графік ${city.today || ''}.`
-
-placeSelect.innerHTML = places
-  .map(
-    (place) =>
-      `<option value="${place.id}"${place.id === activePlaceId ? ' selected' : ''}>${place.label}</option>`,
-  )
-  .join('')
-
-function syncDocumentTitle() {
-  const place = placeById.get(activePlaceId)
-  const label = place?.label || city.city || 'Карта'
-  document.title = `${label} · групи ДТЕК`
-}
-
-function focusPlace(placeId, { animate = true } = {}) {
-  const place = placeById.get(placeId) || places[0]
-  if (!place) return
-  activePlaceId = place.id
-  placeSelect.value = place.id
-  localStorage.setItem('map-yasno-place', place.id)
-  syncDocumentTitle()
-  if (!mapReady) return
-  const center = place.center || [34.61, 48.52]
-  const zoom = place.zoom ?? 12
-  if (animate) map.flyTo({ center, zoom, essential: true })
-  else map.jumpTo({ center, zoom })
-}
-
-syncDocumentTitle()
-
-horizon.min = '0'
-horizon.max = String(DAY_STEPS - 1)
-horizon.step = '1'
-horizonOn.checked = filterOn
 
 function statusAt(groupId, minute) {
   const slots = groupById.get(groupId)?.slots || []
@@ -145,8 +194,8 @@ function groupLabel(id) {
   return String(id || '').replace(/^GPV/i, '')
 }
 
-function relativeLabel(selected, now) {
-  const diff = snapMinute(selected) - snapMinute(now)
+function relativeLabel(selectedMin, now) {
+  const diff = snapMinute(selectedMin) - snapMinute(now)
   if (diff === 0) return 'зараз'
   const abs = Math.abs(diff)
   const hours = Math.floor(abs / 60)
@@ -171,10 +220,18 @@ function targetMinute() {
 
 function syncHorizonControls() {
   const sliderMinute = snapMinute(targetMinute())
-  horizon.value = String(sliderMinute / STEP_MIN)
-  horizonClock.textContent = clockLabel(targetMinute())
-  horizonRel.textContent = relativeLabel(targetMinute(), nowMinute())
-  horizon.classList.toggle('live', followNow)
+  const step = String(sliderMinute / STEP_MIN)
+  const clock = clockLabel(targetMinute())
+  const rel = relativeLabel(targetMinute(), nowMinute())
+  horizon.value = step
+  horizonDock.value = step
+  horizonClock.textContent = clock
+  horizonClockDock.textContent = clock
+  horizonRel.textContent = rel
+  horizonRelDock.textContent = rel
+  for (const node of document.querySelectorAll('[data-horizon]')) {
+    node.classList.toggle('live', followNow)
+  }
 }
 
 function groupIds(value) {
@@ -235,13 +292,34 @@ function renderList() {
     .join('')
 }
 
+function renderLightGroups() {
+  const minute = targetMinute()
+  const lit = city.groups.filter(
+    (group) => (group.onMap || 0) > 0 && statusAt(group.id, minute) === 'yes',
+  )
+  if (!lit.length) {
+    lightGroups.innerHTML = `<span class="chip-empty">Немає груп зі світлом о ${clockLabel(minute)}</span>`
+    return
+  }
+  lightGroups.innerHTML = lit
+    .map((group) => {
+      const active = selected.has(group.id) ? ' active' : ''
+      return `<button type="button" class="chip${active}" data-group="${group.id}">
+        <span class="dot" style="background:${group.color}"></span>${groupLabel(group.id)}
+      </button>`
+    })
+    .join('')
+}
+
 function refreshSummary() {
   const minute = targetMinute()
   if (!filterOn) {
     summary.textContent = `${baseSummary} Час на графіку ${clockLabel(minute)}${followNow ? ' (зараз)' : ''}.`
     return
   }
-  const shown = city.features.filter((feature) => hasLight(groupIds(feature.properties.groups), minute)).length
+  const shown = city.features.filter((feature) =>
+    hasLight(groupIds(feature.properties.groups), minute),
+  ).length
   const when = followNow ? 'зараз' : relativeLabel(minute, nowMinute())
   summary.textContent = `Світло ${when}, о ${clockLabel(minute)}. На карті ${shown.toLocaleString('uk')} будинків.`
 }
@@ -255,6 +333,7 @@ function paintBuildings() {
 function refreshView() {
   syncHorizonControls()
   renderList()
+  renderLightGroups()
   refreshSummary()
   paintBuildings()
 }
@@ -271,24 +350,41 @@ function jumpToNow() {
   refreshView()
 }
 
+function nudgeMinute(steps) {
+  const base = followNow ? nowMinute() : selectedMinute
+  setSelectedMinute(base + steps * STEP_MIN, { follow: false })
+}
+
+function setPanelOpen(open) {
+  document.body.classList.toggle('panel-open', open)
+  panelOpen.setAttribute('aria-expanded', open ? 'true' : 'false')
+  document.querySelector('#panel').setAttribute('aria-hidden', open ? 'false' : 'true')
+  panelBackdrop.hidden = !open
+}
+
+fillPlaceSelects()
+syncDocumentTitle()
+horizon.min = '0'
+horizon.max = String(DAY_STEPS - 1)
+horizon.step = '1'
+horizonDock.min = horizon.min
+horizonDock.max = horizon.max
+horizonDock.step = horizon.step
+horizonOn.checked = filterOn
 selectedMinute = snapMinute(nowMinute())
 syncHorizonControls()
 renderList()
+renderLightGroups()
 refreshSummary()
 
-let mapReady = false
 const map = new maplibregl.Map({
   container: 'map',
   style: 'https://tiles.openfreemap.org/styles/positron',
-  center: initialPlace.center || [34.61, 48.52],
-  zoom: initialPlace.zoom ?? 12,
+  center: placeById.get(activePlaceId)?.center || [34.61, 48.52],
+  zoom: placeById.get(activePlaceId)?.zoom ?? 12,
 })
-map.addControl(new maplibregl.NavigationControl(), 'top-right')
+map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right')
 mapReady = true
-
-placeSelect.addEventListener('change', () => {
-  focusPlace(placeSelect.value, { animate: true })
-})
 
 function matchColor() {
   if (selected.size === 1) {
@@ -303,7 +399,9 @@ function matchColor() {
 
 function lightFilter() {
   const minute = targetMinute()
-  const dark = city.groups.filter((group) => statusAt(group.id, minute) !== 'yes').map((group) => group.id)
+  const dark = city.groups
+    .filter((group) => statusAt(group.id, minute) !== 'yes')
+    .map((group) => group.id)
   const wrapped = ['concat', '|', ['get', 'groups'], '|']
   return dark.map((id) => ['==', ['index-of', `|${id}|`, wrapped], -1])
 }
@@ -353,6 +451,15 @@ function fitToSelected() {
   if (!bounds.isEmpty()) map.fitBounds(bounds, { padding: 48, maxZoom: 15 })
 }
 
+function toggleGroup(id) {
+  if (selected.has(id)) selected.delete(id)
+  else selected.add(id)
+  renderList()
+  renderLightGroups()
+  paintBuildings()
+  fitToSelected()
+}
+
 map.on('style.load', () => {
   for (const layer of map.getStyle().layers) {
     const sourceLayer = layer['source-layer'] || ''
@@ -382,7 +489,9 @@ map.on('style.load', () => {
       'line-width': ['case', ['get', 'multi'], 1.6, 0.6],
     },
   })
-  focusPlace(activePlaceId, { animate: false })
+  focusPlace(activePlaceId, { animate: false, persist: Boolean(storedPlaceId) })
+  maybeDetectPlace()
+  applyFilter()
 
   map.on('click', 'buildings', (event) => {
     const feature = event.features?.[0]
@@ -394,9 +503,7 @@ map.on('style.load', () => {
           .split('|')
           .filter(Boolean)
     const minute = targetMinute()
-    const cityLine = props.city
-      ? `<div class="sub">${props.city}</div>`
-      : ''
+    const cityLine = props.city ? `<div class="sub">${props.city}</div>` : ''
     const lines = groups
       .map((id) => {
         const item = groupById.get(id)
@@ -417,31 +524,51 @@ map.on('style.load', () => {
   map.on('mouseleave', 'buildings', () => {
     map.getCanvas().style.cursor = ''
   })
-  applyFilter()
 })
+
+queueMicrotask(() => {
+  if (typeof requestIdleCallback === 'function') requestIdleCallback(buildTwins, { timeout: 1500 })
+  else setTimeout(buildTwins, 0)
+})
+
+function onPlaceChange(event) {
+  focusPlace(event.target.value, { animate: true, persist: true })
+}
+
+placeSelect.addEventListener('change', onPlaceChange)
+placeDock.addEventListener('change', onPlaceChange)
 
 horizonOn.addEventListener('change', () => {
   filterOn = horizonOn.checked
   refreshView()
 })
 
-horizon.addEventListener('input', () => {
-  setSelectedMinute(Number(horizon.value) * STEP_MIN, { follow: false })
-})
+function onHorizonInput(event) {
+  setSelectedMinute(Number(event.target.value) * STEP_MIN, { follow: false })
+}
 
-horizonClock.addEventListener('click', () => {
-  jumpToNow()
-})
+horizon.addEventListener('input', onHorizonInput)
+horizonDock.addEventListener('input', onHorizonInput)
+
+horizonClock.addEventListener('click', jumpToNow)
+horizonClockDock.addEventListener('click', jumpToNow)
+
+for (const button of document.querySelectorAll('[data-nudge]')) {
+  button.addEventListener('click', () => {
+    nudgeMinute(Number(button.dataset.nudge) || 0)
+  })
+}
 
 list.addEventListener('click', (event) => {
   const button = event.target.closest('[data-group]')
   if (!button) return
-  const id = button.dataset.group
-  if (selected.has(id)) selected.delete(id)
-  else selected.add(id)
-  renderList()
-  paintBuildings()
-  fitToSelected()
+  toggleGroup(button.dataset.group)
+})
+
+lightGroups.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-group]')
+  if (!button) return
+  toggleGroup(button.dataset.group)
 })
 
 document.querySelector('#show-all').addEventListener('click', () => {
@@ -451,6 +578,7 @@ document.querySelector('#show-all').addEventListener('click', () => {
   horizonOn.checked = true
   document.querySelector('#search').value = ''
   jumpToNow()
+  setPanelOpen(false)
 })
 
 document.querySelector('#search').addEventListener('input', (event) => {
@@ -458,10 +586,16 @@ document.querySelector('#search').addEventListener('input', (event) => {
   if (map.getLayer('buildings')) applyFilter()
 })
 
+panelOpen.addEventListener('click', () => setPanelOpen(true))
+panelClose.addEventListener('click', () => setPanelOpen(false))
+panelBackdrop.addEventListener('click', () => setPanelOpen(false))
+
 function tickClock() {
   if (followNow) refreshView()
   else {
-    horizonRel.textContent = relativeLabel(selectedMinute, nowMinute())
+    const rel = relativeLabel(selectedMinute, nowMinute())
+    horizonRel.textContent = rel
+    horizonRelDock.textContent = rel
   }
 }
 
@@ -474,3 +608,5 @@ function armMinuteTimer() {
 }
 
 armMinuteTimer()
+
+if (window.matchMedia('(max-width: 800px)').matches) setPanelOpen(false)

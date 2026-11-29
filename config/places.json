@@ -1,5 +1,5 @@
 {
-  "_readme": "How to fill this file: see README.md → «Як заповнювати config/places.json». id=latin key; dtekCities=exact DTEK directory names; osm.areaId=3600000000+OSM relation id; center=[lng,lat].",
+  "_readme": "How to fill: README «Як заповнювати config/places.json». dtekCities=exact DTEK names; osm.areaId=3600000000+relationId OR osm.bbox=[west,south,east,north]; center=[lng,lat].",
   "places": [
     {
       "id": "kamianske",
@@ -51,6 +51,18 @@
       "osm": {
         "areaId": 3619652660,
         "file": "data/osm-auly.json"
+      }
+    },
+    {
+      "id": "yelyzavetivka",
+      "label": "Єлизаветівка",
+      "enabled": true,
+      "center": [34.648, 48.619],
+      "zoom": 14,
+      "dtekCities": ["с. Єлизаветівка", "с/рада Єлизаветівська"],
+      "osm": {
+        "bbox": [34.60, 48.58, 34.70, 48.66],
+        "file": "data/osm-yelyzavetivka.json"
       }
     }
   ]

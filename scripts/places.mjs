@@ -12,7 +12,11 @@ import { fileURLToPath } from 'node:url'
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 export const PLACES_CONFIG_PATH = path.join(ROOT, 'config', 'places.json')
 
-/** @typedef {{ id: string, label: string, enabled?: boolean, center: [number, number], zoom: number, dtekCities: string[], osm: { areaId: number, file: string } }} Place */
+/**
+ * osm: either Overpass area (3600000000+relationId) or bbox [west,south,east,north]
+ * when the settlement has no admin relation (e.g. village node only).
+ * @typedef {{ id: string, label: string, enabled?: boolean, center: [number, number], zoom: number, dtekCities: string[], osm: { areaId?: number, bbox?: [number, number, number, number], file: string } }} Place
+ */
 
 /** @typedef {{ place: Place, cities: string[], streetsTotal: number, streetsDone: number, streetsPending: number, houses: number, complete: boolean, known: boolean }} PlaceCoverage */
 
@@ -22,8 +26,13 @@ function loadConfig() {
     throw new Error(`config/places.json: expected non-empty "places" array`)
   }
   for (const place of raw.places) {
-    if (!place?.id || !place?.label || !Array.isArray(place.dtekCities) || !place.osm?.areaId) {
-      throw new Error(`config/places.json: invalid place ${JSON.stringify(place?.id || place)}`)
+    const osm = place?.osm
+    const hasArea = Number.isFinite(osm?.areaId)
+    const hasBbox = Array.isArray(osm?.bbox) && osm.bbox.length === 4
+    if (!place?.id || !place?.label || !Array.isArray(place.dtekCities) || !osm?.file || (!hasArea && !hasBbox)) {
+      throw new Error(
+        `config/places.json: invalid place ${JSON.stringify(place?.id || place)} (need osm.areaId or osm.bbox + file)`,
+      )
     }
   }
   return raw.places
