@@ -619,24 +619,30 @@ function joinBuildings(place, addresses, osm) {
     if (!ring) continue
     const groups = [...hit.groups].sort((a, b) => a.localeCompare(b, 'uk', { numeric: true }))
     matchedKeys.add(`${place.id}\n${normStreet(hit.street)}\n${normHouse(houseName)}`)
-    for (const group of groups) onMap.set(group, (onMap.get(group) || 0) + 1)
-    features.push({
-      type: 'Feature',
-      geometry: {
-        type: 'Polygon',
-        coordinates: [ring.map(([lng, lat]) => [roundCoord(lng), roundCoord(lat)])],
-      },
-      properties: {
-        kind: 'building',
-        placeId: place.id,
-        city: hit.city || place.label,
-        group: groups[0] ?? null,
-        groups: groups.join('|'),
-        street: hit.street,
-        house: hit.house,
-        multi: groups.length > 1,
-      },
-    })
+    const geometry = {
+      type: 'Polygon',
+      coordinates: [ring.map(([lng, lat]) => [roundCoord(lng), roundCoord(lat)])],
+    }
+    const groupsJoined = groups.join('|')
+    const multi = groups.length > 1
+    // One feature per queue so each group paints/filters on its own (no “hidden” twin).
+    for (const group of groups) {
+      onMap.set(group, (onMap.get(group) || 0) + 1)
+      features.push({
+        type: 'Feature',
+        geometry,
+        properties: {
+          kind: 'building',
+          placeId: place.id,
+          city: hit.city || place.label,
+          group,
+          groups: groupsJoined,
+          street: hit.street,
+          house: hit.house,
+          multi,
+        },
+      })
+    }
   }
 
   return { features, onMap, osmWithAddress, matchedAddresses: matchedKeys.size }
@@ -670,26 +676,31 @@ function joinStreets(
     if (!line) continue
     const ring = bufferLine(line, 32)
     if (!ring) continue
-    const { groups, primary } = dominantGroups(hit.groupCounts)
+    const { groups } = dominantGroups(hit.groupCounts)
     if (!groups.length) continue
     matchedStreetKeys.add(`${place.id}\n${normStreet(hit.street)}`)
-    for (const group of groups) onMap.set(group, (onMap.get(group) || 0) + 1)
-    features.push({
-      type: 'Feature',
-      geometry: { type: 'Polygon', coordinates: [ring] },
-      properties: {
-        kind: 'street',
-        placeId: place.id,
-        // Always this place — borrowed DTEK rows must not show a neighbor's name in the popup
-        city: place.label,
-        group: primary,
-        groups: groups.join('|'),
-        street: hit.street,
-        house: null,
-        houses: hit.houses,
-        multi: groups.length > 1,
-      },
-    })
+    const geometry = { type: 'Polygon', coordinates: [ring] }
+    const groupsJoined = groups.join('|')
+    const multi = groups.length > 1
+    for (const group of groups) {
+      onMap.set(group, (onMap.get(group) || 0) + 1)
+      features.push({
+        type: 'Feature',
+        geometry,
+        properties: {
+          kind: 'street',
+          placeId: place.id,
+          // Always this place — borrowed DTEK rows must not show a neighbor's name in the popup
+          city: place.label,
+          group,
+          groups: groupsJoined,
+          street: hit.street,
+          house: null,
+          houses: hit.houses,
+          multi,
+        },
+      })
+    }
   }
 
   return {
@@ -785,12 +796,13 @@ async function main() {
       center: place.center,
       zoom: place.zoom,
       dtekHouses: addresses.length,
-      matchedBuildings: buildings.features.length,
+      matchedBuildings: buildings.matchedAddresses,
       matchedStreets: streets.matchedStreets,
       streetSegments: streets.features.length,
+      buildingFeatures: buildings.features.length,
     })
     console.log(
-      `place ${place.id}: dtek=${addresses.length} buildings=${buildings.features.length}/${buildings.osmWithAddress} streets=${streets.matchedStreets} segs=${streets.features.length}/${streets.osmNamed}`,
+      `place ${place.id}: dtek=${addresses.length} buildings=${buildings.matchedAddresses}/${buildings.osmWithAddress} feats=${buildings.features.length} streets=${streets.matchedStreets} segs=${streets.features.length}/${streets.osmNamed}`,
     )
   }
 
@@ -840,10 +852,11 @@ async function main() {
     dtekStreets: dump.meta?.streetsCount || null,
     osmBuildings: osmWithAddress,
     osmStreets: osmNamedStreets,
-    matchedBuildings: buildingFeatures.length,
+    matchedBuildings: matchedAddresses,
     matchedAddresses,
     matchedStreets,
     streetSegments: streetFeatures.length,
+    buildingFeatures: buildingFeatures.length,
     groups,
     type: 'FeatureCollection',
     features: buildingFeatures,

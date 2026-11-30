@@ -54,7 +54,6 @@ let query = ''
 let filterOn = true
 let followNow = true
 let selectedMinute = 0
-let twins = new Map()
 let mapReady = false
 
 const streetFeatures = Array.isArray(city.streets) ? city.streets : []
@@ -64,10 +63,10 @@ const baseSummary = `${city.matchedBuildings.toLocaleString('uk')} будинк�
     : '') +
   ` на карті з ${city.dtekHouses.toLocaleString('uk')} адрес ДТЕК. Графік ${city.today || ''}.`
 
-/** Centroids for cheap viewport group counts (buildings only). */
+/** Centroids for cheap viewport group counts (buildings only; one row per painted group copy). */
 const buildingIndex = (Array.isArray(city.features) ? city.features : []).flatMap((feature) => {
-  const ids = groupIds(feature.properties?.groups)
-  if (!ids.length) return []
+  const id = feature.properties?.group
+  if (!id) return []
   const ring = feature.geometry?.coordinates?.[0]
   if (!Array.isArray(ring) || !ring.length) return []
   let lng = 0
@@ -77,7 +76,7 @@ const buildingIndex = (Array.isArray(city.features) ? city.features : []).flatMa
     lat += point[1]
   }
   const n = ring.length
-  return [{ ids, lng: lng / n, lat: lat / n }]
+  return [{ id, lng: lng / n, lat: lat / n }]
 })
 let viewportCounts = new Map(city.groups.map((group) => [group.id, 0]))
 let viewportSortTimer = 0
@@ -171,38 +170,9 @@ function maybeDetectPlace() {
   )
 }
 
-/** Same address set on the map → paired queues (дві лінії). Deferred so first paint isn't blocked. */
-function buildTwins() {
-  const sets = new Map(city.groups.map((group) => [group.id, new Set()]))
-  for (const [index, feature] of city.features.entries()) {
-    for (const id of groupIds(feature.properties.groups)) {
-      sets.get(id)?.add(index)
-    }
-  }
-  const next = new Map()
-  const ids = city.groups.map((group) => group.id)
-  for (let i = 0; i < ids.length; i += 1) {
-    for (let j = i + 1; j < ids.length; j += 1) {
-      const left = sets.get(ids[i])
-      const right = sets.get(ids[j])
-      if (!left?.size || left.size !== right.size) continue
-      let same = true
-      for (const key of left) {
-        if (!right.has(key)) {
-          same = false
-          break
-        }
-      }
-      if (!same) continue
-      next.set(ids[i], ids[j])
-      next.set(ids[j], ids[i])
-    }
-  }
-  twins = next
-  renderList()
-  renderLightGroups()
-  refreshSummary()
-  paintBuildings()
+function buildingKey(feature) {
+  const p = feature.properties || {}
+  return `${p.placeId || ''}\n${p.street || ''}\n${p.house || ''}`
 }
 
 function statusAt(groupId, minute) {
@@ -284,20 +254,8 @@ function groupIds(value) {
     .filter(Boolean)
 }
 
-/** Twin queues (same addresses) → lit if either is lit; otherwise every group must be lit. */
-function hasLight(groups, minute) {
-  if (!groups.length) return false
-  if (groups.length === 2 && twins.get(groups[0]) === groups[1]) {
-    return groups.some((id) => statusAt(id, minute) === 'yes')
-  }
-  return groups.every((id) => statusAt(id, minute) === 'yes')
-}
-
-/** For list sort/dimming: a twin counts as lit while its partner has light. */
-function groupEffectivelyLit(groupId, minute) {
-  if (statusAt(groupId, minute) === 'yes') return true
-  const other = twins.get(groupId)
-  return Boolean(other && statusAt(other, minute) === 'yes')
+function groupIsLit(groupId, minute) {
+  return statusAt(groupId, minute) === 'yes'
 }
 
 function paintBar(group) {
@@ -332,9 +290,7 @@ function refreshViewportCounts() {
   const north = bounds.getNorth()
   for (const row of buildingIndex) {
     if (row.lng < west || row.lng > east || row.lat < south || row.lat > north) continue
-    for (const id of row.ids) {
-      if (next.has(id)) next.set(id, next.get(id) + 1)
-    }
+    if (next.has(row.id)) next.set(row.id, next.get(row.id) + 1)
   }
   viewportCounts = next
   return next
@@ -345,8 +301,8 @@ function sortedGroups() {
   const counts = viewportCounts
   return [...city.groups].sort((a, b) => {
     if (filterOn) {
-      const aLit = groupEffectivelyLit(a.id, minute) ? 1 : 0
-      const bLit = groupEffectivelyLit(b.id, minute) ? 1 : 0
+      const aLit = groupIsLit(a.id, minute) ? 1 : 0
+      const bLit = groupIsLit(b.id, minute) ? 1 : 0
       if (aLit !== bLit) return bLit - aLit
     }
     const aView = counts.get(a.id) || 0
@@ -374,18 +330,14 @@ function renderList() {
       const inView = viewportCounts.get(group.id) || 0
       const active = selected.has(group.id) ? ' active' : ''
       const empty = onMap ? '' : ' empty'
-      const dark = filterOn && !groupEffectivelyLit(group.id, minute)
+      const dark = filterOn && !groupIsLit(group.id, minute)
       const outOfView = inView === 0
       const off = dark || outOfView ? ' off' : ''
-      const twin = twins.get(group.id)
-      const twinNote = twin ? ` · ті самі адреси що ${groupLabel(twin)}` : ''
       const light = lightHoursLabel(group)
-      const countTitle = `${inView.toLocaleString('uk')} у видимій області · ${onMap.toLocaleString('uk')} на карті · ${group.houses.toLocaleString('uk')} адрес ДТЕК · ${light}${twinNote}`
+      const countTitle = `${inView.toLocaleString('uk')} у видимій області · ${onMap.toLocaleString('uk')} на карті · ${group.houses.toLocaleString('uk')} адрес ДТЕК · ${light}`
       return `<li><button type="button" class="group${active}${empty}${off}" data-group="${group.id}" title="${countTitle}">
         <span class="swatch" style="background:${group.color}"></span>
-        <span class="name">${groupLabel(group.id)}${
-          twin ? `<span class="twin">↔ ${groupLabel(twin)}</span>` : ''
-        }</span>
+        <span class="name">${groupLabel(group.id)}</span>
         <span class="meta">
           <span class="light">${light}</span>
           <span class="count">${group.houses.toLocaleString('uk')}</span>
@@ -405,7 +357,7 @@ function renderLightGroups() {
   }
   const minute = targetMinute()
   const lit = sortedGroups().filter(
-    (group) => (group.onMap || 0) > 0 && groupEffectivelyLit(group.id, minute),
+    (group) => (group.onMap || 0) > 0 && groupIsLit(group.id, minute),
   )
   if (!lit.length) {
     lightGroups.innerHTML = `<span class="chip-empty">Немає груп зі світлом о ${clockLabel(minute)}</span>`
@@ -427,11 +379,14 @@ function refreshSummary() {
     summary.textContent = `${baseSummary} Час на графіку ${clockLabel(minute)}${followNow ? ' (зараз)' : ''}.`
     return
   }
-  const shown = city.features.filter((feature) =>
-    hasLight(groupIds(feature.properties.groups), minute),
-  ).length
+  const litKeys = new Set()
+  for (const feature of city.features) {
+    const id = feature.properties?.group
+    if (!id || !groupIsLit(id, minute)) continue
+    litKeys.add(buildingKey(feature))
+  }
   const when = followNow ? 'зараз' : relativeLabel(minute, nowMinute())
-  summary.textContent = `Світло ${when}, о ${clockLabel(minute)}. На карті ${shown.toLocaleString('uk')} будинків.`
+  summary.textContent = `Світло ${when}, о ${clockLabel(minute)}. На карті ${litKeys.size.toLocaleString('uk')} будинків.`
 }
 
 function paintBuildings() {
@@ -506,98 +461,28 @@ function matchColor() {
     const id = [...selected][0]
     return groupById.get(id)?.color || '#a8a29e'
   }
-  if (selected.size > 1) {
-    // Prefer a selected queue's color, not another (possibly lit) primary on the feature.
-    const wrapped = ['concat', '|', ['get', 'groups'], '|']
-    const expr = ['case']
-    for (const id of selected) {
-      expr.push(
-        ['>=', ['index-of', `|${id}|`, wrapped], 0],
-        groupById.get(id)?.color || '#a8a29e',
-      )
-    }
-    expr.push('#a8a29e')
-    return expr
-  }
   const expr = ['match', ['get', 'group']]
   for (const group of city.groups) expr.push(group.id, group.color)
   expr.push('#a8a29e')
   return expr
 }
 
-/**
- * «Де є світло»:
- * - streets: only the painted primary `group` (minority second queue on a shared
- *   street name must not hide the whole corridor)
- * - buildings, no selection: twin pair → either lit; otherwise every group lit
- * - buildings, with selection: lit if any *selected* group on the feature is lit
- *   (so selecting 6.1 is not blocked by twin 16.1 being dark, and vice versa)
- */
-function lightFilter({ primaryOnly = false } = {}) {
+/** «Де є світло»: each feature copy belongs to one `group` — hide dark queues only. */
+function lightFilter() {
   const minute = targetMinute()
-  const lit = city.groups
-    .filter((group) => statusAt(group.id, minute) === 'yes')
-    .map((group) => group.id)
   const dark = city.groups
-    .filter((group) => statusAt(group.id, minute) !== 'yes')
+    .filter((group) => !groupIsLit(group.id, minute))
     .map((group) => group.id)
-
-  if (primaryOnly) {
-    if (!dark.length) return []
-    return [['!', ['in', ['get', 'group'], ['literal', dark]]]]
-  }
-
-  const wrapped = ['concat', '|', ['get', 'groups'], '|']
-
-  if (selected.size) {
-    const litSelected = [...selected].filter((id) => lit.includes(id))
-    if (!litSelected.length) return [['boolean', false]]
-    return [
-      [
-        'any',
-        ...litSelected.map((id) => ['>=', ['index-of', `|${id}|`, wrapped], 0]),
-      ],
-    ]
-  }
-
   if (!dark.length) return []
-
-  const hide = []
-  const handledTwins = new Set()
-  for (const id of dark) {
-    const other = twins.get(id)
-    if (other) {
-      const key = [id, other].sort().join('\0')
-      if (handledTwins.has(key)) continue
-      handledTwins.add(key)
-      if (dark.includes(other)) {
-        // Both twin queues dark → hide features that list either id.
-        hide.push([
-          'all',
-          ['==', ['index-of', `|${id}|`, wrapped], -1],
-          ['==', ['index-of', `|${other}|`, wrapped], -1],
-        ])
-      }
-      // Partner lit → twin OR: do not hide just because this id is dark.
-      continue
-    }
-    hide.push(['==', ['index-of', `|${id}|`, wrapped], -1])
-  }
-  return hide
+  return [['!', ['in', ['get', 'group'], ['literal', dark]]]]
 }
 
 function selectedFilter() {
   if (!selected.size) return null
-  // Match any listed group — twin streets keep primary=6.1, so primary-only
-  // matching would permanently hide 16.1 corridors.
-  const wrapped = ['concat', '|', ['get', 'groups'], '|']
-  return [
-    'any',
-    ...[...selected].map((id) => ['>=', ['index-of', `|${id}|`, wrapped], 0]),
-  ]
+  return ['in', ['get', 'group'], ['literal', [...selected]]]
 }
 
-function layerFilter({ includeHouse = true, primaryLight = false } = {}) {
+function layerFilter({ includeHouse = true } = {}) {
   const filters = ['all']
   const byGroup = selectedFilter()
   if (byGroup) filters.push(byGroup)
@@ -608,13 +493,13 @@ function layerFilter({ includeHouse = true, primaryLight = false } = {}) {
     }
     filters.push(['any', ...parts])
   }
-  if (filterOn) filters.push(...lightFilter({ primaryOnly: primaryLight }))
+  if (filterOn) filters.push(...lightFilter())
   return filters.length > 1 ? filters : null
 }
 
 function applyFilter() {
-  const buildingFilter = layerFilter({ includeHouse: true, primaryLight: false })
-  const streetFilter = layerFilter({ includeHouse: false, primaryLight: true })
+  const buildingFilter = layerFilter({ includeHouse: true })
+  const streetFilter = layerFilter({ includeHouse: false })
   if (map.getLayer('buildings')) {
     map.setFilter('buildings', buildingFilter)
     map.setFilter('buildings-line', buildingFilter)
@@ -625,10 +510,14 @@ function applyFilter() {
 
 function featuresForSelected({ placeId = null } = {}) {
   const pool = [...city.features, ...streetFeatures]
+  const seen = new Set()
   return pool.filter((feature) => {
     if (placeId && feature.properties.placeId !== placeId) return false
-    if (!selected.size) return true
-    return groupIds(feature.properties.groups).some((id) => selected.has(id))
+    if (selected.size && !selected.has(feature.properties.group)) return false
+    const key = `${feature.properties.kind || ''}\n${buildingKey(feature)}\n${feature.properties.street || ''}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
   })
 }
 
@@ -664,7 +553,7 @@ function showFeaturePopup(feature, lngLat) {
     : String(props.groups || '')
         .split('|')
         .filter(Boolean)
-  // When groups are selected, lead with those — don't let a lit twin dominate the popup.
+  // When groups are selected, lead with those.
   const groups = selected.size
     ? [
         ...allGroups.filter((id) => selected.has(id)),
@@ -781,11 +670,6 @@ map.on('style.load', () => {
     const hit = map.queryRenderedFeatures(event.point, { layers: hitLayers }).length > 0
     map.getCanvas().style.cursor = hit ? 'pointer' : ''
   })
-})
-
-queueMicrotask(() => {
-  if (typeof requestIdleCallback === 'function') requestIdleCallback(buildTwins, { timeout: 1500 })
-  else setTimeout(buildTwins, 0)
 })
 
 function onPlaceChange(event) {

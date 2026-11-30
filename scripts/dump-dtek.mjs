@@ -18,16 +18,15 @@
  * Address → group comes from getHomeNum (sub_type_reason) and stays until
  * --redo / dump:houses / --reset=houses. phase=schedule only refreshes slots.
  *
- * The site sits behind Incapsula, so the script opens it in headless Chrome
- * (google-chrome-stable, or CHROME_PATH) and talks to the page from there.
+ * Talks to DTEK over plain HTTP: Yii2 CSRF + POST /ua/ajax
+ * (getStreets / getHomeNum). No browser.
  *
  * Checkpoint: data/checkpoint-dtek-dnem.json
  * Result:     data/dtek-dnem.json
  */
 
-import { execFileSync, spawn } from 'node:child_process'
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { randomBytes } from 'node:crypto'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
@@ -44,6 +43,11 @@ const ROOT = path.resolve(__dirname, '..')
 const DATA_DIR = path.join(ROOT, 'data')
 
 const PAGE = 'https://www.dtek-dnem.com.ua/ua/shutdowns'
+const AJAX = 'https://www.dtek-dnem.com.ua/ua/ajax'
+const HTTP_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
+/** Forces getHomeNum to include full fact/preset payloads. */
+const FORCE_UPDATE_FACT = '01.01.2000 00:00'
 
 function parseArgs(argv) {
   const out = {
@@ -344,170 +348,151 @@ function summarizeGroupDrift(rows) {
   return { streetCount: streets.length, streets }
 }
 
-function chromeBin() {
-  if (process.env.CHROME_PATH) return process.env.CHROME_PATH
-  for (const name of ['google-chrome-stable', 'google-chrome', 'chromium', 'chromium-browser']) {
-    try {
-      const found = execFileSync('which', [name], { encoding: 'utf8' }).trim()
-      if (found) return found
-    } catch {
-      // try the next name
-    }
-  }
-  throw new Error('Google Chrome not found. Install google-chrome-stable or set CHROME_PATH.')
+function extractYiiCsrf(cookieValue) {
+  const match = /i:1;s:\d+:"([^"]+)"/.exec(decodeURIComponent(cookieValue || ''))
+  return match?.[1] || null
 }
 
-class Session {
+/** Yii2 Security::maskToken → base64url(mask + (mask XOR token)). */
+function maskYiiCsrf(token) {
+  const raw = Buffer.from(token, 'utf8')
+  const mask = randomBytes(raw.length)
+  const xored = Buffer.alloc(raw.length)
+  for (let i = 0; i < raw.length; i += 1) xored[i] = mask[i] ^ raw[i]
+  return Buffer.concat([mask, xored])
+    .toString('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/g, '')
+}
+
+function readSetCookies(res) {
+  if (typeof res.headers.getSetCookie === 'function') return res.headers.getSetCookie()
+  const one = res.headers.get('set-cookie')
+  return one ? [one] : []
+}
+
+/**
+ * Plain HTTP session: /ua/ajax + Yii2 CSRF.
+ * HTML /ua/shutdowns may be Incapsula-challenged; AJAX usually is not.
+ */
+class HttpSession {
   constructor(delayMs, stats) {
     this.delayMs = delayMs
     this.stats = stats
-    this.chrome = null
-    this.ws = null
-    this.dir = null
-    this.id = 0
-    this.pending = new Map()
+    this.jar = new Map()
+    this.csrfRaw = null
+    this.kind = 'http'
   }
 
   async start() {
-    if (typeof WebSocket !== 'function') {
-      throw new Error('Need Node 22+ (global WebSocket) to drive Chrome')
-    }
-    this.dir = await mkdtemp(path.join(tmpdir(), 'dtek-chrome-'))
-    const port = 20000 + Math.floor(Math.random() * 20000)
-    const bin = chromeBin()
-    this.chrome = spawn(
-      bin,
-      [
-        '--headless=new',
-        '--disable-gpu',
-        '--no-first-run',
-        '--no-default-browser-check',
-        '--disable-dev-shm-usage',
-        `--user-data-dir=${this.dir}`,
-        `--remote-debugging-port=${port}`,
-        'about:blank',
-      ],
-      { stdio: 'ignore' },
-    )
-    const deadline = Date.now() + 15000
-    let tab = null
-    while (Date.now() < deadline) {
-      try {
-        await fetch(`http://127.0.0.1:${port}/json/version`)
-        tab = await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, {
-          method: 'PUT',
-        }).then((res) => res.json())
-        break
-      } catch {
-        await sleep(200)
-      }
-    }
-    if (!tab?.webSocketDebuggerUrl) throw new Error(`Chrome did not start (${bin})`)
-    this.ws = new WebSocket(tab.webSocketDebuggerUrl)
-    await new Promise((resolve, reject) => {
-      this.ws.addEventListener('open', resolve, { once: true })
-      this.ws.addEventListener('error', () => reject(new Error('Chrome DevTools socket failed')), {
-        once: true,
-      })
-    })
-    this.ws.addEventListener('message', (event) => {
-      const raw = typeof event.data === 'string' ? event.data : String(event.data)
-      const msg = JSON.parse(raw)
-      const waiter = msg.id && this.pending.get(msg.id)
-      if (!waiter) return
-      this.pending.delete(msg.id)
-      clearTimeout(waiter.timer)
-      if (msg.error) waiter.reject(new Error(msg.error.message || 'CDP error'))
-      else waiter.resolve(msg.result)
-    })
-    await this.send('Page.enable')
+    // no-op: cookies bootstrapped in openPage
   }
 
-  send(method, params = {}) {
-    const id = ++this.id
-    this.ws.send(JSON.stringify({ id, method, params }))
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        if (!this.pending.has(id)) return
-        this.pending.delete(id)
-        reject(new Error(`Chrome timed out on ${method}`))
-      }, 60000)
-      this.pending.set(id, { resolve, reject, timer })
-    })
+  absorbCookies(res) {
+    for (const raw of readSetCookies(res)) {
+      const part = String(raw).split(';')[0]
+      const eq = part.indexOf('=')
+      if (eq === -1) continue
+      this.jar.set(part.slice(0, eq).trim(), part.slice(eq + 1).trim())
+    }
+    const csrfCookie = [...this.jar.entries()].find(([name]) => name.startsWith('_csrf'))
+    if (csrfCookie) {
+      const extracted = extractYiiCsrf(csrfCookie[1])
+      if (extracted) this.csrfRaw = extracted
+    }
   }
 
-  async eval(expression) {
-    const result = await this.send('Runtime.evaluate', {
-      expression,
-      awaitPromise: true,
-      returnByValue: true,
-    })
-    if (result.exceptionDetails) {
-      const text =
-        result.exceptionDetails.exception?.description || result.exceptionDetails.text
-      throw new Error(text || 'page script failed')
-    }
-    return result.result?.value
+  cookieHeader() {
+    return [...this.jar.entries()].map(([key, value]) => `${key}=${value}`).join('; ')
   }
 
-  async openPage() {
-    await this.send('Page.navigate', { url: PAGE })
-    const deadline = Date.now() + 30000
-    let ready = false
-    while (Date.now() < deadline) {
-      ready = await this.eval(
-        `!!document.documentElement && document.documentElement.outerHTML.includes('DisconSchedule.streets')`,
-      )
-      if (ready) break
-      await sleep(400)
-    }
-    if (!ready) throw new Error('page did not load the street book')
+  async warmup() {
+    const res = await fetch(PAGE, {
+      headers: {
+        'User-Agent': HTTP_UA,
+        Accept: 'text/html,application/xhtml+xml',
+        'Accept-Language': 'uk-UA,uk;q=0.9',
+      },
+      redirect: 'follow',
+      signal: AbortSignal.timeout(30000),
+    })
+    this.absorbCookies(res)
+    await res.arrayBuffer()
     this.stats.requests += 1
-    return this.eval(`(() => {
-      const text = [...document.scripts].map((s) => s.textContent).find((t) => t.includes('DisconSchedule.streets'))
-      const parts = text.split(/DisconSchedule\\.(\\w+)\\s*=\\s*/)
-      const out = {}
-      for (let i = 1; i < parts.length; i += 2) {
-        const raw = parts[i + 1].trim().replace(/;\\s*$/, '')
-        out[parts[i]] = JSON.parse(raw)
-      }
-      return { streets: out.streets, fact: out.fact, preset: { time_type: out.preset && out.preset.time_type } }
-    })()`)
   }
 
-  async post(method, fields) {
+  async bootstrapCsrf() {
+    const res = await fetch(AJAX, {
+      method: 'POST',
+      headers: {
+        'User-Agent': HTTP_UA,
+        Accept: 'application/json, text/javascript, */*; q=0.01',
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+        'X-Requested-With': 'XMLHttpRequest',
+        Cookie: this.cookieHeader(),
+        Referer: PAGE,
+        Origin: 'https://www.dtek-dnem.com.ua',
+      },
+      body: new URLSearchParams({ method: 'getStreets' }),
+      signal: AbortSignal.timeout(30000),
+    })
+    this.absorbCookies(res)
+    await res.text()
+    this.stats.requests += 1
+    if (!this.csrfRaw) {
+      throw new Error('http: CSRF cookie missing after bootstrap POST')
+    }
+  }
+
+  async rawPost(method, fields, { csrf } = {}) {
+    const token = csrf || (this.csrfRaw ? maskYiiCsrf(this.csrfRaw) : null)
+    if (!token) throw new Error('http: no CSRF token')
+    const body = new URLSearchParams()
+    body.set('method', method)
+    body.set('_csrf', token)
+    for (const [index, field] of fields.entries()) {
+      body.append(`data[${index}][name]`, field.name)
+      body.append(`data[${index}][value]`, field.value ?? '')
+    }
+    const res = await fetch(AJAX, {
+      method: 'POST',
+      headers: {
+        'User-Agent': HTTP_UA,
+        Accept: 'application/json, text/javascript, */*; q=0.01',
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+        'X-Requested-With': 'XMLHttpRequest',
+        'X-CSRF-Token': token,
+        Cookie: this.cookieHeader(),
+        Referer: PAGE,
+        Origin: 'https://www.dtek-dnem.com.ua',
+      },
+      body,
+      signal: AbortSignal.timeout(60000),
+    })
+    this.absorbCookies(res)
+    const text = await res.text()
+    this.stats.requests += 1
+    let json = null
+    try {
+      json = JSON.parse(text)
+    } catch {
+      json = null
+    }
+    return { status: res.status, json, text: json ? '' : text.slice(0, 180), csrf: token }
+  }
+
+  async post(method, fields, { allowFail = false } = {}) {
     await sleep(this.delayMs)
-    const payload = JSON.stringify({ method, fields })
-    const answer = await this.eval(`(async () => {
-      const job = ${payload}
-      const token = document.querySelector('meta[name="csrf-token"]').content
-      const param = document.querySelector('meta[name="csrf-param"]').content
-      const body = new URLSearchParams()
-      body.set('method', job.method)
-      body.set(param, token)
-      job.fields.forEach((field, i) => {
-        body.append('data[' + i + '][name]', field.name)
-        body.append('data[' + i + '][value]', field.value ?? '')
-      })
-      const res = await fetch('/ua/ajax', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: {
-          Accept: 'application/json, text/javascript, */*; q=0.01',
-          'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-          'X-Requested-With': 'XMLHttpRequest',
-          'X-CSRF-Token': token,
-        },
-        body,
-      })
-      const text = await res.text()
-      let json = null
-      try { json = JSON.parse(text) } catch { json = null }
-      return { status: res.status, json, text: json ? '' : text.slice(0, 180) }
-    })()`)
-    this.stats.requests += 1
+    let answer = await this.rawPost(method, fields)
+    if (answer.status === 400 || answer.status === 403) {
+      this.csrfRaw = null
+      await this.bootstrapCsrf()
+      answer = await this.rawPost(method, fields)
+    }
     if (!answer?.json?.result) {
       this.stats.errors += 1
+      if (allowFail) return null
       const detail = answer?.json ? JSON.stringify(answer.json).slice(0, 180) : answer?.text
       const error = new Error(`ajax ${method} HTTP ${answer?.status} ${detail}`)
       error.status = answer?.status
@@ -516,19 +501,90 @@ class Session {
     return answer.json
   }
 
-  async close() {
-    try {
-      this.ws?.close()
-    } catch {
-      // already gone
+  /**
+   * Probe order: config places first, then largest street books.
+   * Tiny villages often answer getHomeNum with {"result":false,"text":"Error"} — never fatal alone.
+   */
+  probeCities(streets) {
+    const available = Object.keys(streets).filter(
+      (name) => Array.isArray(streets[name]) && streets[name].length,
+    )
+    const preferred = []
+    const seen = new Set()
+    for (const place of ENABLED_PLACES) {
+      for (const name of place.dtekCities || []) {
+        if (!streets[name]?.length || seen.has(name)) continue
+        seen.add(name)
+        preferred.push(name)
+      }
     }
-    if (this.chrome?.pid) this.chrome.kill('SIGTERM')
-    this.chrome = null
-    if (this.dir) {
-      await rm(this.dir, { recursive: true, force: true }).catch(() => {})
-      this.dir = null
-    }
+    const rest = available
+      .filter((name) => !seen.has(name))
+      .sort((a, b) => streets[b].length - streets[a].length || a.localeCompare(b, 'uk'))
+    return { preferred, cities: [...preferred, ...rest] }
   }
+
+  async openPage() {
+    await this.warmup()
+    await this.bootstrapCsrf()
+    const streetsRes = await this.post('getStreets', [])
+    const streets = streetsRes.streets
+    if (!streets || typeof streets !== 'object') {
+      throw new Error('http: getStreets returned no street book')
+    }
+    const { preferred, cities } = this.probeCities(streets)
+    if (!cities.length) throw new Error('http: street book is empty')
+
+    // Cap fallback so one broken village cannot turn refresh into a full catalog crawl.
+    const probeLimit = Math.min(cities.length, Math.max(preferred.length, 1) + 40)
+    let lastError = null
+    let attempts = 0
+    for (const city of cities.slice(0, probeLimit)) {
+      for (const street of streets[city].slice(0, 8)) {
+        attempts += 1
+        try {
+          const home = await this.post(
+            'getHomeNum',
+            [
+              { name: 'city', value: city },
+              { name: 'street', value: street },
+              { name: 'house_num', value: '' },
+              { name: 'updateFact', value: FORCE_UPDATE_FACT },
+            ],
+            { allowFail: true },
+          )
+          if (home?.fact) {
+            return {
+              streets,
+              fact: home.fact,
+              preset: { time_type: home.preset?.time_type },
+            }
+          }
+          lastError = home
+            ? `getHomeNum ${city} / ${street}: no fact`
+            : `getHomeNum ${city} / ${street}: rejected`
+        } catch (error) {
+          lastError = `getHomeNum ${city} / ${street}: ${error.message}`
+        }
+      }
+    }
+    console.warn(
+      `http: schedule probe missed after ${attempts} tries (${lastError || 'unknown'}); street book kept`,
+    )
+    return { streets, fact: null, preset: {} }
+  }
+
+  async close() {
+    this.jar.clear()
+    this.csrfRaw = null
+  }
+}
+
+async function openSession(delayMs, stats) {
+  const session = new HttpSession(delayMs, stats)
+  await session.start()
+  const assigned = await session.openPage()
+  return { session, assigned }
 }
 
 function rememberPage(state, assigned) {
@@ -537,11 +593,17 @@ function rememberPage(state, assigned) {
     throw new Error('street book missing on the page')
   }
   state.streetsByCity = streets
-  state.legend = assigned.preset?.time_type ?? {}
-  state.schedule = buildSchedule(assigned.fact)
-  state.meta.scheduleUpdatedAt = state.schedule.updatedAt
-  state.meta.today = state.schedule.today
+  if (assigned.preset?.time_type) state.legend = assigned.preset.time_type
+  if (assigned.fact) {
+    state.schedule = buildSchedule(assigned.fact)
+    state.meta.scheduleUpdatedAt = state.schedule.updatedAt
+    state.meta.today = state.schedule.today
+  }
   state.meta.updatedAt = new Date().toISOString()
+}
+
+function hasCachedSchedule(state) {
+  return Boolean(state?.schedule?.today && state?.schedule?.updatedAt)
 }
 
 function housesFromAnswer(answer) {
@@ -598,22 +660,20 @@ async function dumpHouses(state, session, cities, opts) {
       { name: 'house_num', value: '' },
       { name: 'updateFact', value: state.meta.scheduleUpdatedAt ?? '' },
     ]
-    let answer
-    try {
-      answer = await session.post('getHomeNum', fields)
-    } catch (error) {
-      if (error.status === 400 || error.status === 403) {
-        statusWarn(`dtek session expired, reopening page (${error.message})`)
+    let answer = await session.post('getHomeNum', fields, { allowFail: true })
+    if (!answer) {
+      // Soft API Error / CSRF — try one reopen, then skip this street (do not abort the dump).
+      statusWarn(`dtek ${label}: rejected, reopening session`)
+      try {
         const assigned = await session.openPage()
         rememberPage(state, assigned)
-        try {
-          answer = await session.post('getHomeNum', fields)
-        } catch (again) {
-          statusWarn(`dtek ${label}: ${again.message}`)
-          continue
-        }
-      } else {
-        statusWarn(`dtek ${label}: ${error.message}`)
+        answer = await session.post('getHomeNum', fields, { allowFail: true })
+      } catch (error) {
+        statusWarn(`dtek ${label}: reopen failed (${error.message}), skip`)
+        continue
+      }
+      if (!answer) {
+        statusWarn(`dtek ${label}: still rejected, skip`)
         continue
       }
     }
@@ -779,18 +839,38 @@ async function main() {
   let session = null
   try {
     if (wantsPage) {
-      session = new Session(opts.delayMs, state.stats)
-      await session.start()
-      const assigned = await session.openPage()
-      rememberPage(state, assigned)
-      await saveCheckpoint(state)
+      let opened
+      try {
+        opened = await openSession(opts.delayMs, state.stats)
+      } catch (error) {
+        if (wantsHouses || !hasCachedSchedule(state) || !Object.keys(state.streetsByCity || {}).length) {
+          throw error
+        }
+        console.warn(
+          `http: live session failed (${error.message}); keeping checkpoint schedule ${state.schedule.updatedAt}`,
+        )
+        opened = null
+      }
+      if (opened) {
+        session = opened.session
+        rememberPage(state, opened.assigned)
+        if (!opened.assigned.fact) {
+          if (!hasCachedSchedule(state)) {
+            throw new Error('http: no live schedule and checkpoint has none')
+          }
+          console.warn(
+            `http: no live fact from probe; keeping checkpoint schedule ${state.schedule.updatedAt}`,
+          )
+        }
+        await saveCheckpoint(state)
+      }
       const cityCount = Object.keys(state.streetsByCity).length
       const streetCount = Object.values(state.streetsByCity).reduce(
         (n, list) => n + list.length,
         0,
       )
       console.log(
-        `page: cities=${cityCount}, streets=${streetCount}, today=${state.schedule.today}, schedule=${state.schedule.updatedAt}`,
+        `http: cities=${cityCount}, streets=${streetCount}, today=${state.schedule.today}, schedule=${state.schedule.updatedAt}`,
       )
 
       if (wantsHouses) {

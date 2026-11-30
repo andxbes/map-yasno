@@ -66,6 +66,18 @@
       }
     },
     {
+      "id": "dniprovske",
+      "label": "Дніпровське",
+      "enabled": true,
+      "center": [34.418, 48.592],
+      "zoom": 14,
+      "dtekCities": ["с-ще Дніпровське", "с. Дніпровське"],
+      "osm": {
+        "bbox": [34.39, 48.57, 34.48, 48.61],
+        "file": "data/osm-dniprovske.json"
+      }
+    },
+    {
       "id": "yelyzavetivka",
       "label": "Єлизаветівка",
       "enabled": true,
