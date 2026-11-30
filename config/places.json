@@ -14,6 +14,18 @@
       }
     },
     {
+      "id": "karnaukhivka",
+      "label": "Карнаухівка",
+      "enabled": true,
+      "center": [34.738, 48.475],
+      "zoom": 13,
+      "dtekCities": ["смт Карнаухівка", "с-ще Карнаухівка"],
+      "osm": {
+        "areaId": 3605510327,
+        "file": "data/osm-karnaukhivka.json"
+      }
+    },
+    {
       "id": "kryvyi-rih",
       "label": "Кривий Ріг",
       "enabled": true,
