@@ -610,6 +610,167 @@ function streetPaintGroups(groupCounts, houseCount) {
   return { paint, all: entries.map(([id]) => id), primary: entries[0][0] }
 }
 
+function metersPerDeg(lat) {
+  return { mLat: 110_540, mLng: 111_320 * Math.cos((lat * Math.PI) / 180) }
+}
+
+function distMeters(a, b) {
+  const { mLat, mLng } = metersPerDeg((a[1] + b[1]) / 2)
+  return Math.hypot((a[0] - b[0]) * mLng, (a[1] - b[1]) * mLat)
+}
+
+/** Sample the centerline every ~stepM so we can label stretches by nearest house. */
+function densifyLine(coords, stepM = 22) {
+  if (!coords || coords.length < 2) return []
+  const out = [[coords[0][0], coords[0][1]]]
+  for (let i = 1; i < coords.length; i += 1) {
+    const a = coords[i - 1]
+    const b = coords[i]
+    const len = distMeters(a, b)
+    const steps = Math.max(1, Math.ceil(len / stepM))
+    for (let s = 1; s <= steps; s += 1) {
+      const t = s / steps
+      out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t])
+    }
+  }
+  return out
+}
+
+/** One centroid per matched building (unique house), keyed by normalized street. */
+function indexStreetAnchors(buildingFeatures, placeId) {
+  /** @type {Map<string, { lng: number, lat: number, groups: string[] }[]>} */
+  const byStreet = new Map()
+  const seen = new Set()
+  for (const feature of buildingFeatures || []) {
+    const props = feature.properties || {}
+    if (props.placeId !== placeId || !props.street || !props.group) continue
+    const houseKey = `${props.street}\n${props.house || ''}`
+    if (seen.has(houseKey)) continue
+    seen.add(houseKey)
+    const ring = feature.geometry?.coordinates?.[0]
+    if (!Array.isArray(ring) || !ring.length) continue
+    let lng = 0
+    let lat = 0
+    for (const point of ring) {
+      lng += point[0]
+      lat += point[1]
+    }
+    const n = ring.length
+    const streetKey = normStreet(props.street)
+    const groups = String(props.groups || props.group)
+      .split('|')
+      .filter(Boolean)
+    if (!byStreet.has(streetKey)) byStreet.set(streetKey, [])
+    byStreet.get(streetKey).push({ lng: lng / n, lat: lat / n, groups })
+  }
+  return byStreet
+}
+
+function nearestAnchor(pt, anchors, maxM = 95) {
+  let best = null
+  let bestD = maxM
+  for (const anchor of anchors) {
+    const d = distMeters(pt, [anchor.lng, anchor.lat])
+    if (d < bestD) {
+      best = anchor
+      bestD = d
+    }
+  }
+  return best
+}
+
+/** Paint queues on this house that are also significant for the street. */
+function groupsForAnchor(anchor, paint) {
+  if (!anchor) return []
+  const hit = new Set(anchor.groups)
+  return paint.filter((id) => hit.has(id))
+}
+
+function groupsKey(ids) {
+  return ids.join('|')
+}
+
+/**
+ * Cut a highway into contiguous runs by nearest building.
+ * True multi houses (6.1|16.1) keep *all* matching queues on that stretch → overlays.
+ * Single-queue stretches (13.1 vs 15.1) stay separate segments.
+ */
+function splitLineByAnchors(line, anchors, paint) {
+  if (!anchors?.length || paint.length < 2) return []
+  const samples = densifyLine(line, 22)
+  if (samples.length < 2) return []
+  const labeled = samples.map((pt) => ({
+    pt,
+    groups: groupsForAnchor(nearestAnchor(pt, anchors), paint),
+  }))
+  // Fill tiny null gaps from either neighbor so short gaps don't break runs.
+  for (let i = 1; i < labeled.length - 1; i += 1) {
+    if (labeled[i].groups.length) continue
+    const left = groupsKey(labeled[i - 1].groups)
+    const right = groupsKey(labeled[i + 1].groups)
+    if (left && left === right) labeled[i].groups = [...labeled[i - 1].groups]
+  }
+
+  const runs = []
+  let current = null
+  for (const row of labeled) {
+    if (!row.groups.length) {
+      if (current?.coords.length >= 2) runs.push(current)
+      current = null
+      continue
+    }
+    const key = groupsKey(row.groups)
+    if (!current || current.key !== key) {
+      if (current?.coords.length >= 2) runs.push(current)
+      const bridge = current ? current.coords[current.coords.length - 1] : null
+      current = {
+        key,
+        groups: row.groups,
+        coords: bridge ? [bridge, row.pt] : [row.pt],
+      }
+    } else {
+      current.coords.push(row.pt)
+    }
+  }
+  if (current?.coords.length >= 2) runs.push(current)
+
+  // One corridor copy per queue on the run (overlap = multi overlay).
+  const pieces = []
+  for (const run of runs) {
+    if (run.coords.length < 2) continue
+    for (const group of run.groups) {
+      pieces.push({ group, coords: run.coords })
+    }
+  }
+  return pieces
+}
+
+function pushStreetFeature(features, onMap, {
+  geometry,
+  place,
+  group,
+  street,
+  houses,
+}) {
+  onMap.set(group, (onMap.get(group) || 0) + 1)
+  features.push({
+    type: 'Feature',
+    geometry,
+    properties: {
+      kind: 'street',
+      placeId: place.id,
+      city: place.label,
+      // Segment label = this painted queue only (not every group on the street name).
+      group,
+      groups: group,
+      street,
+      house: null,
+      houses,
+      multi: false,
+    },
+  })
+}
+
 function joinBuildings(place, addresses, osm) {
   const index = indexAddresses(addresses)
   const features = []
@@ -662,14 +823,21 @@ function joinStreets(
   place,
   addresses,
   osm,
-  { localCities = null, cityDistanceKm = null, osmPartsByCity = null } = {},
+  {
+    localCities = null,
+    cityDistanceKm = null,
+    osmPartsByCity = null,
+    buildingFeatures = [],
+  } = {},
 ) {
   const index = indexStreetGroups(addresses)
   const preferCities = localCities || new Set(addresses.map((row) => row.city))
+  const anchorsByStreet = indexStreetAnchors(buildingFeatures, place.id)
   const features = []
   const onMap = new Map()
   const matchedStreetKeys = new Set()
   let osmNamed = 0
+  let splitSegments = 0
 
   for (const element of osm.elements || []) {
     const tags = element.tags || {}
@@ -684,35 +852,50 @@ function joinStreets(
     if (!hit) continue
     const line = lineFromGeometry(element.geometry)
     if (!line) continue
-    const ring = bufferLine(line, 32)
-    if (!ring) continue
-    const { paint, all } = streetPaintGroups(hit.groupCounts, hit.houses)
+    let { paint } = streetPaintGroups(hit.groupCounts, hit.houses)
     if (!paint.length) continue
     matchedStreetKeys.add(`${place.id}\n${normStreet(hit.street)}`)
-    const geometry = { type: 'Polygon', coordinates: [ring] }
-    const groupsJoined = all.join('|')
-    const groupCounts = all
-      .map((id) => `${id}:${hit.groupCounts.get(id) || 0}`)
-      .join('|')
-    const multi = paint.length > 1
-    for (const group of paint) {
-      onMap.set(group, (onMap.get(group) || 0) + 1)
-      features.push({
-        type: 'Feature',
-        geometry,
-        properties: {
-          kind: 'street',
-          placeId: place.id,
-          // Always this place — borrowed DTEK rows must not show a neighbor's name in the popup
-          city: place.label,
-          group,
-          groups: groupsJoined,
-          groupCounts,
+    const anchors = anchorsByStreet.get(normStreet(hit.street)) || []
+    const runs =
+      paint.length > 1 ? splitLineByAnchors(line, anchors, paint) : []
+
+    if (runs.length) {
+      for (const run of runs) {
+        const ring = bufferLine(run.coords, 32)
+        if (!ring) continue
+        splitSegments += 1
+        pushStreetFeature(features, onMap, {
+          geometry: { type: 'Polygon', coordinates: [ring] },
+          place,
+          group: run.group,
           street: hit.street,
-          house: null,
           houses: hit.houses,
-          multi,
-        },
+        })
+      }
+      continue
+    }
+
+    // No trustworthy split: if every significant queue is a near-share twin
+    // (counts within 50%), paint all of them as overlapping corridors; otherwise
+    // only the leader (avoids lighting the whole street for a minority queue).
+    const ring = bufferLine(line, 32)
+    if (!ring) continue
+    let emit = paint
+    if (paint.length > 1) {
+      const primaryCount = hit.groupCounts.get(paint[0]) || 0
+      const nearTwins = paint.every((id) => {
+        const n = hit.groupCounts.get(id) || 0
+        return n / primaryCount >= 0.5
+      })
+      emit = nearTwins ? paint : [paint[0]]
+    }
+    for (const group of emit) {
+      pushStreetFeature(features, onMap, {
+        geometry: { type: 'Polygon', coordinates: [ring] },
+        place,
+        group,
+        street: hit.street,
+        houses: hit.houses,
       })
     }
   }
@@ -722,6 +905,7 @@ function joinStreets(
     onMap,
     osmNamed,
     matchedStreets: matchedStreetKeys.size,
+    splitSegments,
   }
 }
 
@@ -793,6 +977,7 @@ async function main() {
       localCities: streetPool.localCities,
       cityDistanceKm: streetPool.cityDistanceKm,
       osmPartsByCity,
+      buildingFeatures: buildings.features,
     })
 
     buildingFeatures.push(...buildings.features)
@@ -814,9 +999,10 @@ async function main() {
       matchedStreets: streets.matchedStreets,
       streetSegments: streets.features.length,
       buildingFeatures: buildings.features.length,
+      streetSplits: streets.splitSegments || 0,
     })
     console.log(
-      `place ${place.id}: dtek=${addresses.length} buildings=${buildings.matchedAddresses}/${buildings.osmWithAddress} feats=${buildings.features.length} streets=${streets.matchedStreets} segs=${streets.features.length}/${streets.osmNamed}`,
+      `place ${place.id}: dtek=${addresses.length} buildings=${buildings.matchedAddresses}/${buildings.osmWithAddress} feats=${buildings.features.length} streets=${streets.matchedStreets} segs=${streets.features.length}/${streets.osmNamed} splits=${streets.splitSegments || 0}`,
     )
   }
 

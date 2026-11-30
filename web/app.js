@@ -551,12 +551,15 @@ function fitToSelected() {
 
 function showFeaturePopup(feature, lngLat) {
   const props = feature.properties
-  const allGroups = Array.isArray(props.groups)
-    ? props.groups
-    : String(props.groups || '')
-        .split('|')
-        .filter(Boolean)
-  // When groups are selected, lead with those.
+  const isStreet = props.kind === 'street' || !props.house
+  // Streets are painted per segment → label only that queue. Buildings may be true multi.
+  const allGroups = isStreet
+    ? [props.group].filter(Boolean)
+    : Array.isArray(props.groups)
+      ? props.groups
+      : String(props.groups || props.group || '')
+          .split('|')
+          .filter(Boolean)
   const groups = selected.size
     ? [
         ...allGroups.filter((id) => selected.has(id)),
@@ -565,37 +568,19 @@ function showFeaturePopup(feature, lngLat) {
     : allGroups
   const minute = targetMinute()
   const cityLine = props.city ? `<div class="sub">${props.city}</div>` : ''
-  const title =
-    props.kind === 'street' || !props.house
-      ? props.street
-      : `${props.street}, ${props.house}`
-  const countByGroup = new Map()
-  for (const part of String(props.groupCounts || '').split('|').filter(Boolean)) {
-    const split = part.lastIndexOf(':')
-    if (split === -1) continue
-    countByGroup.set(part.slice(0, split), Number(part.slice(split + 1)) || 0)
-  }
+  const title = isStreet ? props.street : `${props.street}, ${props.house}`
   const lines = groups
     .map((id) => {
       const item = groupById.get(id)
       const muted = selected.size && !selected.has(id) ? ' style="opacity:.55"' : ''
-      const n = countByGroup.get(id)
-      const share =
-        props.kind === 'street' && n
-          ? ` · ${n.toLocaleString('uk')} адр.`
-          : ''
-      return `<div${muted}><b style="color:${item?.color || '#111'}" title="${id}">${groupLabel(id)}</b> · ${STATUS[statusAt(id, minute)] || 'немає слота'}${share}</div>`
+      return `<div${muted}><b style="color:${item?.color || '#111'}" title="${id}">${groupLabel(id)}</b> · ${STATUS[statusAt(id, minute)] || 'немає слота'}</div>`
     })
     .join('')
-  const extra =
-    props.kind === 'street' && props.houses
-      ? ` · ${Number(props.houses).toLocaleString('uk')} адрес ДТЕК`
-      : ''
-  const multiNote = allGroups.length > 1 ? ' · кілька груп' : ''
+  const multiNote = !isStreet && allGroups.length > 1 ? ' · кілька груп' : ''
   new maplibregl.Popup({ closeButton: false, maxWidth: '280px' })
     .setLngLat(lngLat)
     .setHTML(
-      `<div class="popup"><b>${title}</b>${cityLine}<div>${lines}</div><div class="sub">${clockLabel(minute)}${extra}${multiNote}</div></div>`,
+      `<div class="popup"><b>${title}</b>${cityLine}<div>${lines}</div><div class="sub">${clockLabel(minute)}${multiNote}</div></div>`,
     )
     .addTo(map)
 }
