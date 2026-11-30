@@ -607,14 +607,15 @@ map.on('style.load', () => {
     type: 'geojson',
     data: { type: 'FeatureCollection', features: streetFeatures },
   })
-  // Streets under buildings: corridors for coverage, houses on top with clearer outlines
+  // Light fills so basemap street names stay readable; multi copies are even softer
+  // (same geometry stacked per queue would otherwise blot out labels).
   map.addLayer({
     id: 'streets',
     type: 'fill',
     source: 'streets',
     paint: {
       'fill-color': matchColor(),
-      'fill-opacity': 0.38,
+      'fill-opacity': ['case', ['get', 'multi'], 0.18, 0.28],
     },
   })
   map.addLayer({
@@ -624,7 +625,7 @@ map.on('style.load', () => {
     paint: {
       'line-color': ['case', ['get', 'multi'], '#111', '#fff'],
       'line-width': 1,
-      'line-opacity': 0.55,
+      'line-opacity': 0.4,
     },
   })
 
@@ -638,7 +639,7 @@ map.on('style.load', () => {
     source: 'buildings',
     paint: {
       'fill-color': matchColor(),
-      'fill-opacity': 0.88,
+      'fill-opacity': ['case', ['get', 'multi'], 0.42, 0.55],
     },
   })
   map.addLayer({
@@ -648,6 +649,7 @@ map.on('style.load', () => {
     paint: {
       'line-color': ['case', ['get', 'multi'], '#111', '#fff'],
       'line-width': ['case', ['get', 'multi'], 1.8, 1.1],
+      'line-opacity': 0.75,
     },
   })
   focusPlace(activePlaceId, { animate: false, persist: Boolean(storedPlaceId) })
