@@ -63,21 +63,24 @@ const baseSummary = `${city.matchedBuildings.toLocaleString('uk')} будинк�
     : '') +
   ` на карті з ${city.dtekHouses.toLocaleString('uk')} адрес ДТЕК. Графік ${city.today || ''}.`
 
-/** Centroids for cheap viewport group counts (buildings only; one row per painted group copy). */
-const buildingIndex = (Array.isArray(city.features) ? city.features : []).flatMap((feature) => {
-  const id = feature.properties?.group
-  if (!id) return []
-  const ring = feature.geometry?.coordinates?.[0]
-  if (!Array.isArray(ring) || !ring.length) return []
-  let lng = 0
-  let lat = 0
-  for (const point of ring) {
-    lng += point[0]
-    lat += point[1]
-  }
-  const n = ring.length
-  return [{ id, lng: lng / n, lat: lat / n }]
-})
+/** Centroids for cheap viewport group counts (buildings + street corridors). */
+function centroidIndex(features) {
+  return (Array.isArray(features) ? features : []).flatMap((feature) => {
+    const id = feature.properties?.group
+    if (!id) return []
+    const ring = feature.geometry?.coordinates?.[0]
+    if (!Array.isArray(ring) || !ring.length) return []
+    let lng = 0
+    let lat = 0
+    for (const point of ring) {
+      lng += point[0]
+      lat += point[1]
+    }
+    const n = ring.length
+    return [{ id, lng: lng / n, lat: lat / n }]
+  })
+}
+const mapIndex = [...centroidIndex(city.features), ...centroidIndex(streetFeatures)]
 let viewportCounts = new Map(city.groups.map((group) => [group.id, 0]))
 let viewportSortTimer = 0
 
@@ -288,7 +291,7 @@ function refreshViewportCounts() {
   const east = bounds.getEast()
   const south = bounds.getSouth()
   const north = bounds.getNorth()
-  for (const row of buildingIndex) {
+  for (const row of mapIndex) {
     if (row.lng < west || row.lng > east || row.lat < south || row.lat > north) continue
     if (next.has(row.id)) next.set(row.id, next.get(row.id) + 1)
   }
@@ -566,11 +569,22 @@ function showFeaturePopup(feature, lngLat) {
     props.kind === 'street' || !props.house
       ? props.street
       : `${props.street}, ${props.house}`
+  const countByGroup = new Map()
+  for (const part of String(props.groupCounts || '').split('|').filter(Boolean)) {
+    const split = part.lastIndexOf(':')
+    if (split === -1) continue
+    countByGroup.set(part.slice(0, split), Number(part.slice(split + 1)) || 0)
+  }
   const lines = groups
     .map((id) => {
       const item = groupById.get(id)
       const muted = selected.size && !selected.has(id) ? ' style="opacity:.55"' : ''
-      return `<div${muted}><b style="color:${item?.color || '#111'}" title="${id}">${groupLabel(id)}</b> · ${STATUS[statusAt(id, minute)] || 'немає слота'}</div>`
+      const n = countByGroup.get(id)
+      const share =
+        props.kind === 'street' && n
+          ? ` · ${n.toLocaleString('uk')} адр.`
+          : ''
+      return `<div${muted}><b style="color:${item?.color || '#111'}" title="${id}">${groupLabel(id)}</b> · ${STATUS[statusAt(id, minute)] || 'немає слота'}${share}</div>`
     })
     .join('')
   const extra =

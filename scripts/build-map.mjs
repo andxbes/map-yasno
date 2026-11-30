@@ -592,12 +592,22 @@ function osmStreetPartsByCity(places, streetsOsmByPlaceId) {
   return byCity
 }
 
-function dominantGroups(groupCounts) {
+/**
+ * Full corridor paint only for groups that actually own a meaningful share of the street.
+ * Otherwise one multi-house (10.1 on 1 of 27) would recolor the whole highway.
+ */
+function streetPaintGroups(groupCounts, houseCount) {
   const entries = [...groupCounts.entries()].sort(
     (a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'uk', { numeric: true }),
   )
-  const groups = entries.map(([id]) => id)
-  return { groups, primary: groups[0] ?? null, houses: entries.reduce((n, [, c]) => n + c, 0) }
+  if (!entries.length) return { paint: [], all: [], primary: null }
+  const primaryCount = entries[0][1]
+  const threshold = Math.max(2, Math.ceil(houseCount * 0.15))
+  const paint = []
+  for (const [id, count] of entries) {
+    if (!paint.length || count >= threshold || count / primaryCount >= 0.5) paint.push(id)
+  }
+  return { paint, all: entries.map(([id]) => id), primary: entries[0][0] }
 }
 
 function joinBuildings(place, addresses, osm) {
@@ -676,13 +686,16 @@ function joinStreets(
     if (!line) continue
     const ring = bufferLine(line, 32)
     if (!ring) continue
-    const { groups } = dominantGroups(hit.groupCounts)
-    if (!groups.length) continue
+    const { paint, all } = streetPaintGroups(hit.groupCounts, hit.houses)
+    if (!paint.length) continue
     matchedStreetKeys.add(`${place.id}\n${normStreet(hit.street)}`)
     const geometry = { type: 'Polygon', coordinates: [ring] }
-    const groupsJoined = groups.join('|')
-    const multi = groups.length > 1
-    for (const group of groups) {
+    const groupsJoined = all.join('|')
+    const groupCounts = all
+      .map((id) => `${id}:${hit.groupCounts.get(id) || 0}`)
+      .join('|')
+    const multi = paint.length > 1
+    for (const group of paint) {
       onMap.set(group, (onMap.get(group) || 0) + 1)
       features.push({
         type: 'Feature',
@@ -694,6 +707,7 @@ function joinStreets(
           city: place.label,
           group,
           groups: groupsJoined,
+          groupCounts,
           street: hit.street,
           house: null,
           houses: hit.houses,
