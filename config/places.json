@@ -38,6 +38,18 @@
       }
     },
     {
+      "id": "dnipro",
+      "label": "Дніпро",
+      "enabled": true,
+      "center": [35.05, 48.46],
+      "zoom": 11,
+      "dtekCities": ["м. Дніпро"],
+      "osm": {
+        "areaId": 3601017311,
+        "file": "data/osm-dnipro.json"
+      }
+    },
+    {
       "id": "petrykivka",
       "label": "Петриківка",
       "enabled": true,
