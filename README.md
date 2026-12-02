@@ -290,7 +290,7 @@ Shell-env має пріоритет над значеннями з `config/serve
 | `--place=` | id (кома / `all`); точний матч `dtekCities` |
 | `--redo` | перезібрати вибрані place (скидає їх `doneStreets`) |
 | `--city=` | підрядок назви НП поза конфігом |
-| `--delayMs` | пауза між POST (default `800`; для обходу будинків можна більше, напр. `--delayMs=1200`) |
+| `--delayMs` | пауза між POST (default `500`) |
 | `--phase=` | `houses` \| `schedule` \| `export` \| `status` \| `all` |
 | `--maxStreets=N` | ліміт для смоуку |
 | `--reset=houses\|all` | глобально перепройти вулиці / скинути дані |

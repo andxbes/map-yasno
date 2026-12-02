@@ -84,7 +84,7 @@ function parseArgs(argv) {
   const out = {
     city: '',
     place: '', // empty = all enabled from config
-    delayMs: 800,
+    delayMs: 500,
     phase: 'all', // houses | schedule | export | status | all
     maxStreets: 0,
     reset: null, // houses | all
@@ -520,18 +520,14 @@ class HttpSession {
     await sleep(this.delayMs)
     let answer = await this.rawPost(method, fields)
     if (answer.status === 400 || answer.status === 403) {
-      // One CSRF refresh only — repeated 403/WAF must abort, not re-hit every street.
+      // One CSRF refresh only — and with the same pause (old code retried instantly).
+      await sleep(this.delayMs)
+      this.csrfRaw = null
+      await this.bootstrapCsrf()
+      await sleep(this.delayMs)
+      answer = await this.rawPost(method, fields)
       if (answer.status === 403 || looksLikeWafBody(answer.text)) {
-        this.csrfRaw = null
-        await this.bootstrapCsrf()
-        answer = await this.rawPost(method, fields)
-        if (answer.status === 403 || looksLikeWafBody(answer.text)) {
-          throw dtekBlockedError(`http: blocked on ${method} (HTTP ${answer.status})`)
-        }
-      } else {
-        this.csrfRaw = null
-        await this.bootstrapCsrf()
-        answer = await this.rawPost(method, fields)
+        throw dtekBlockedError(`http: blocked on ${method} (HTTP ${answer.status})`)
       }
     }
     if (!answer?.json?.result) {
