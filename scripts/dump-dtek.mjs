@@ -48,6 +48,37 @@ const HTTP_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
 /** Forces getHomeNum to include full fact/preset payloads. */
 const FORCE_UPDATE_FACT = '01.01.2000 00:00'
+const FETCH_STATUS_PATH = path.join(DATA_DIR, 'schedule-fetch.json')
+
+function dtekBlockedError(message) {
+  const error = new Error(message)
+  error.code = 'DTEK_BLOCKED'
+  return error
+}
+
+function isBlockedError(error) {
+  return Boolean(error && error.code === 'DTEK_BLOCKED')
+}
+
+function looksLikeWafBody(text) {
+  const sample = String(text || '').slice(0, 400)
+  return /incapsula|imperva|_Incapsula_Resource|Access Denied|Error 15/i.test(sample)
+}
+
+/** Live fact is usable only when it carries at least one day of slots. */
+function factHasScheduleData(fact) {
+  const data = fact?.data
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return false
+  return Object.keys(data).length > 0
+}
+
+async function writeFetchStatus(status) {
+  await mkdir(DATA_DIR, { recursive: true })
+  await writeFile(
+    FETCH_STATUS_PATH,
+    `${JSON.stringify({ ...status, at: new Date().toISOString() })}\n`,
+  )
+}
 
 function parseArgs(argv) {
   const out = {
@@ -438,10 +469,13 @@ class HttpSession {
       signal: AbortSignal.timeout(30000),
     })
     this.absorbCookies(res)
-    await res.text()
+    const text = await res.text()
     this.stats.requests += 1
+    if (res.status === 403 || looksLikeWafBody(text)) {
+      throw dtekBlockedError(`http: blocked during CSRF bootstrap (HTTP ${res.status})`)
+    }
     if (!this.csrfRaw) {
-      throw new Error('http: CSRF cookie missing after bootstrap POST')
+      throw dtekBlockedError('http: CSRF cookie missing after bootstrap POST')
     }
   }
 
@@ -486,9 +520,19 @@ class HttpSession {
     await sleep(this.delayMs)
     let answer = await this.rawPost(method, fields)
     if (answer.status === 400 || answer.status === 403) {
-      this.csrfRaw = null
-      await this.bootstrapCsrf()
-      answer = await this.rawPost(method, fields)
+      // One CSRF refresh only — repeated 403/WAF must abort, not re-hit every street.
+      if (answer.status === 403 || looksLikeWafBody(answer.text)) {
+        this.csrfRaw = null
+        await this.bootstrapCsrf()
+        answer = await this.rawPost(method, fields)
+        if (answer.status === 403 || looksLikeWafBody(answer.text)) {
+          throw dtekBlockedError(`http: blocked on ${method} (HTTP ${answer.status})`)
+        }
+      } else {
+        this.csrfRaw = null
+        await this.bootstrapCsrf()
+        answer = await this.rawPost(method, fields)
+      }
     }
     if (!answer?.json?.result) {
       this.stats.errors += 1
@@ -524,7 +568,11 @@ class HttpSession {
     return { preferred, cities: [...preferred, ...rest] }
   }
 
-  async openPage() {
+  /**
+   * Pull fact via one getHomeNum. DTEK has no schedule-only method — fact rides on getHomeNum.
+   * scheduleOnly: at most 2 tries (1 street per city), never a street crawl.
+   */
+  async openPage({ scheduleOnly = false } = {}) {
     await this.warmup()
     await this.bootstrapCsrf()
     const streetsRes = await this.post('getStreets', [])
@@ -535,12 +583,16 @@ class HttpSession {
     const { preferred, cities } = this.probeCities(streets)
     if (!cities.length) throw new Error('http: street book is empty')
 
-    // Cap fallback so one broken village cannot turn refresh into a full catalog crawl.
-    const probeLimit = Math.min(cities.length, Math.max(preferred.length, 1) + 40)
+    if (scheduleOnly) {
+      return this.fetchScheduleFact(streets, preferred.length ? preferred : cities.slice(0, 2))
+    }
+
+    // houses/all: may need a few fallbacks when tiny villages reject getHomeNum.
+    const probeCities = cities.slice(0, Math.min(cities.length, Math.max(preferred.length, 1) + 40))
     let lastError = null
     let attempts = 0
-    for (const city of cities.slice(0, probeLimit)) {
-      for (const street of streets[city].slice(0, 8)) {
+    for (const city of probeCities) {
+      for (const street of (streets[city] || []).slice(0, 8)) {
         attempts += 1
         try {
           const home = await this.post(
@@ -554,16 +606,28 @@ class HttpSession {
             { allowFail: true },
           )
           if (home?.fact) {
+            if (factHasScheduleData(home.fact)) {
+              return {
+                streets,
+                fact: home.fact,
+                preset: { time_type: home.preset?.time_type },
+              }
+            }
+            console.warn(
+              `http: fact without slots after ${attempts} try(ies); stop probe, keep previous schedule`,
+            )
             return {
               streets,
-              fact: home.fact,
+              fact: null,
               preset: { time_type: home.preset?.time_type },
+              emptyFact: home.fact,
             }
           }
           lastError = home
             ? `getHomeNum ${city} / ${street}: no fact`
             : `getHomeNum ${city} / ${street}: rejected`
         } catch (error) {
+          if (isBlockedError(error)) throw error
           lastError = `getHomeNum ${city} / ${street}: ${error.message}`
         }
       }
@@ -574,16 +638,68 @@ class HttpSession {
     return { streets, fact: null, preset: {} }
   }
 
+  /** One street per city, max 2 cities — enough to lift fact for dump:schedule. */
+  async fetchScheduleFact(streets, cityList) {
+    let lastError = null
+    let attempts = 0
+    for (const city of cityList.slice(0, 2)) {
+      const street = (streets[city] || [])[0]
+      if (!street) continue
+      attempts += 1
+      try {
+        const home = await this.post(
+          'getHomeNum',
+          [
+            { name: 'city', value: city },
+            { name: 'street', value: street },
+            { name: 'house_num', value: '' },
+            { name: 'updateFact', value: FORCE_UPDATE_FACT },
+          ],
+          { allowFail: true },
+        )
+        if (home?.fact) {
+          if (factHasScheduleData(home.fact)) {
+            console.log(`http: schedule fact from ${city} / ${street}`)
+            return {
+              streets,
+              fact: home.fact,
+              preset: { time_type: home.preset?.time_type },
+            }
+          }
+          console.warn(
+            `http: fact without slots (${city} / ${street}); keep previous schedule`,
+          )
+          return {
+            streets,
+            fact: null,
+            preset: { time_type: home.preset?.time_type },
+            emptyFact: home.fact,
+          }
+        }
+        lastError = home
+          ? `getHomeNum ${city} / ${street}: no fact`
+          : `getHomeNum ${city} / ${street}: rejected`
+      } catch (error) {
+        if (isBlockedError(error)) throw error
+        lastError = `getHomeNum ${city} / ${street}: ${error.message}`
+      }
+    }
+    console.warn(
+      `http: schedule fact missed after ${attempts} getHomeNum (${lastError || 'unknown'}); street book kept`,
+    )
+    return { streets, fact: null, preset: {} }
+  }
+
   async close() {
     this.jar.clear()
     this.csrfRaw = null
   }
 }
 
-async function openSession(delayMs, stats) {
+async function openSession(delayMs, stats, { scheduleOnly = false } = {}) {
   const session = new HttpSession(delayMs, stats)
   await session.start()
-  const assigned = await session.openPage()
+  const assigned = await session.openPage({ scheduleOnly })
   return { session, assigned }
 }
 
@@ -594,7 +710,7 @@ function rememberPage(state, assigned) {
   }
   state.streetsByCity = streets
   if (assigned.preset?.time_type) state.legend = assigned.preset.time_type
-  if (assigned.fact) {
+  if (assigned.fact && factHasScheduleData(assigned.fact)) {
     state.schedule = buildSchedule(assigned.fact)
     state.meta.scheduleUpdatedAt = state.schedule.updatedAt
     state.meta.today = state.schedule.today
@@ -660,15 +776,27 @@ async function dumpHouses(state, session, cities, opts) {
       { name: 'house_num', value: '' },
       { name: 'updateFact', value: state.meta.scheduleUpdatedAt ?? '' },
     ]
-    let answer = await session.post('getHomeNum', fields, { allowFail: true })
+    let answer
+    try {
+      answer = await session.post('getHomeNum', fields, { allowFail: true })
+    } catch (error) {
+      if (isBlockedError(error)) {
+        statusWarn(`dtek blocked (${error.message}) — stop houses walk`)
+      }
+      throw error
+    }
     if (!answer) {
-      // Soft API Error / CSRF — try one reopen, then skip this street (do not abort the dump).
+      // Soft API Error — try one reopen, then skip this street (do not abort the dump).
       statusWarn(`dtek ${label}: rejected, reopening session`)
       try {
         const assigned = await session.openPage()
         rememberPage(state, assigned)
         answer = await session.post('getHomeNum', fields, { allowFail: true })
       } catch (error) {
+        if (isBlockedError(error)) {
+          statusWarn(`dtek blocked on reopen (${error.message}) — stop houses walk`)
+          throw error
+        }
         statusWarn(`dtek ${label}: reopen failed (${error.message}), skip`)
         continue
       }
@@ -837,13 +965,23 @@ async function main() {
   }
 
   let session = null
+  let fetchStatus = { ok: false, blocked: false, reason: null }
   try {
     if (wantsPage) {
       let opened
       try {
-        opened = await openSession(opts.delayMs, state.stats)
+        opened = await openSession(opts.delayMs, state.stats, {
+          scheduleOnly: opts.phase === 'schedule',
+        })
       } catch (error) {
+        const blocked = isBlockedError(error)
+        fetchStatus = {
+          ok: false,
+          blocked,
+          reason: error.message,
+        }
         if (wantsHouses || !hasCachedSchedule(state) || !Object.keys(state.streetsByCity || {}).length) {
+          await writeFetchStatus(fetchStatus)
           throw error
         }
         console.warn(
@@ -854,8 +992,29 @@ async function main() {
       if (opened) {
         session = opened.session
         rememberPage(state, opened.assigned)
-        if (!opened.assigned.fact) {
+        if (opened.assigned.fact && factHasScheduleData(opened.assigned.fact)) {
+          fetchStatus = { ok: true, blocked: false, reason: null }
+        } else if (opened.assigned.emptyFact) {
+          fetchStatus = {
+            ok: false,
+            blocked: false,
+            reason: 'fact without slots',
+          }
           if (!hasCachedSchedule(state)) {
+            await writeFetchStatus(fetchStatus)
+            throw new Error('http: live fact has no slots and checkpoint has none')
+          }
+          console.warn(
+            `http: fact without slots; keeping checkpoint schedule ${state.schedule.updatedAt}`,
+          )
+        } else if (!opened.assigned.fact) {
+          fetchStatus = {
+            ok: false,
+            blocked: false,
+            reason: 'no live fact',
+          }
+          if (!hasCachedSchedule(state)) {
+            await writeFetchStatus(fetchStatus)
             throw new Error('http: no live schedule and checkpoint has none')
           }
           console.warn(
@@ -864,13 +1023,15 @@ async function main() {
         }
         await saveCheckpoint(state)
       }
+      await writeFetchStatus(fetchStatus)
       const cityCount = Object.keys(state.streetsByCity).length
       const streetCount = Object.values(state.streetsByCity).reduce(
         (n, list) => n + list.length,
         0,
       )
       console.log(
-        `http: cities=${cityCount}, streets=${streetCount}, today=${state.schedule.today}, schedule=${state.schedule.updatedAt}`,
+        `http: cities=${cityCount}, streets=${streetCount}, today=${state.schedule.today}, schedule=${state.schedule.updatedAt}` +
+          `${fetchStatus.blocked ? ' (blocked)' : fetchStatus.ok ? '' : ' (no fresh fact)'}`,
       )
 
       if (wantsHouses) {

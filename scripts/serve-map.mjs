@@ -6,6 +6,7 @@
  *
  * Schedule poll: dump:schedule every hour (+ boot); map:build when today/updatedAt change.
  * SCHEDULE_CRON=0 disables. SCHEDULE_INTERVAL_MS (default 1h, min 60s).
+ * WAF/empty-fact handling lives in dump:schedule (fail-fast; do not hammer streets).
  *
  * Bind / Host (default = localhost only):
  *   PORT=4173
@@ -61,6 +62,7 @@ const MAP_CANDIDATES = [
 ]
 const DUMP_JSON = path.join(ROOT, 'data', 'dtek-dnem.json')
 const META_JSON = path.join(ROOT, 'data', 'schedule-meta.json')
+const FETCH_STATUS_JSON = path.join(ROOT, 'data', 'schedule-fetch.json')
 const PORT = Number(process.env.PORT || 4173)
 const PUBLIC_HOSTS = String(process.env.PUBLIC_HOST || process.env.DOMAIN || '')
   .split(',')
@@ -73,7 +75,7 @@ const BIND =
 /** When Termux/proot clock is skewed (e.g. +2h), set CLOCK_OFFSET_MINUTES=-120. */
 const CLOCK_OFFSET_MINUTES = Number(process.env.CLOCK_OFFSET_MINUTES || 0) || 0
 const CRON_ENABLED = process.env.SCHEDULE_CRON !== '0'
-/** How often to re-check DTEK fact (default 1 hour). */
+/** How often to re-check DTEK fact (default 1 hour). Never poll more often than this. */
 const INTERVAL_MS = Math.max(60_000, Number(process.env.SCHEDULE_INTERVAL_MS || 60 * 60_000))
 
 const TYPES = {
@@ -421,10 +423,24 @@ function runNode(script, args = []) {
 
 let refreshBusy = false
 
+async function readFetchStatus() {
+  try {
+    const status = JSON.parse(await readFile(FETCH_STATUS_JSON, 'utf8'))
+    return {
+      ok: Boolean(status.ok),
+      blocked: Boolean(status.blocked),
+      reason: status.reason || null,
+      at: status.at || null,
+    }
+  } catch {
+    return { ok: false, blocked: false, reason: null, at: null }
+  }
+}
+
 async function refreshSchedulePipeline() {
   if (refreshBusy) {
     console.log('schedule: refresh already running, skip')
-    return readScheduleMeta()
+    return { meta: await readScheduleMeta(), fetch: await readFetchStatus() }
   }
   refreshBusy = true
   const before = await readScheduleMeta()
@@ -435,18 +451,19 @@ async function refreshSchedulePipeline() {
     await runNode(path.join(ROOT, 'scripts/dump-dtek.mjs'), ['--phase=schedule'])
     const afterDump = await readScheduleMetaFromDump()
     await writeScheduleMetaFile(afterDump)
+    const fetch = await readFetchStatus()
     const changed =
       afterDump.today !== before.today || afterDump.updatedAt !== before.updatedAt
     if (!changed) {
       console.log(
         `schedule: no newer fact (still today=${afterDump.today || '∅'} updated=${afterDump.updatedAt || '?'}) — skip map:build`,
       )
-      return afterDump
+      return { meta: afterDump, fetch }
     }
     console.log(`schedule: map:build (today=${afterDump.today || '?'})`)
     await runNode(path.join(ROOT, 'scripts/build-map.mjs'))
     const afterBuild = (await readScheduleMetaFile()) || afterDump
-    return afterBuild
+    return { meta: afterBuild, fetch }
   } finally {
     refreshBusy = false
   }
@@ -473,13 +490,22 @@ function startSchedulePoll() {
 
 async function tickScheduleRefresh({ reason }) {
   try {
-    const meta = await refreshSchedulePipeline()
-    if (scheduleHasToday(meta)) {
-      console.log(`schedule: ok today=${meta.today} updated=${meta.updatedAt || '?'} (${reason})`)
+    const { meta, fetch } = await refreshSchedulePipeline()
+    if (fetch?.blocked) {
+      console.warn(
+        `schedule: DTEK blocked (${fetch.reason || 'WAF'}) after ${reason}` +
+          ` — next try in ${Math.round(INTERVAL_MS / 60_000)}m (dump fail-fasted)`,
+      )
+    } else if (scheduleHasToday(meta)) {
+      const note = fetch?.ok ? '' : ' (kept previous fact)'
+      console.log(
+        `schedule: ok today=${meta.today} updated=${meta.updatedAt || '?'} (${reason})${note}`,
+      )
     } else {
       console.warn(
         `schedule: still not today (got ${meta.today || '∅'}, need ${kyivToday()}) after ${reason}` +
-          ` — will try again in ${Math.round(INTERVAL_MS / 60_000)}m`,
+          `${fetch?.reason ? ` [${fetch.reason}]` : ''}` +
+          ` — next try in ${Math.round(INTERVAL_MS / 60_000)}m`,
       )
     }
   } catch (error) {
