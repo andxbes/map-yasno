@@ -201,10 +201,10 @@ npm run dump:dtek -- --place=auly --redo   # перезібрати лише А�
 | `npm run dump:houses` | повторний обхід вулиць: оновити групи (+ export + `data/group-drift-*.csv`); карта окремо через `map:build` |
 | `npm run map:build` | OSM + join → `data/map.json` |
 | `npm run map:refresh` | розклад + `map:build` (адреси не чіпає) |
-| `npm run map` | локальний сервер `web/` + `/city.json`; cron розкладу **00:05 Europe/Kyiv** + на старті якщо дата вчорашня; між невдалими спробами пауза **15 хв** (`SCHEDULE_RETRY_MS`), без безперервного долблення; `map:build` лише коли fact змінився; вимкнути: `SCHEDULE_CRON=0` |
+| `npm run map` | локальний сервер `web/` + `/city.json`; опитування розкладу **щогодини** (+ одразу на старті): `dump:schedule`, `map:build` лише якщо `today`/`updatedAt` змінились; інтервал `SCHEDULE_INTERVAL_MS` (default 1h); вимкнути: `SCHEDULE_CRON=0` |
 | `npm run dump:city` | окремий дослідницький дамп Yasno API (не основний пайплайн карти) |
 
-Сервер (`scripts/serve-map.mjs`) віддає `data/map.json` як `/city.json`, з fallback на старий `data/map-kamianske.json`. Поки процес `npm run map` живий — о 00:05 (Київ) сам тягне новий розклад; **на старті**, якщо `schedule.today` уже не сьогодні — одразу refresh + ті самі ретраї (`SCHEDULE_RETRY_MS`, default 15 хв). У сайдбарі рядок **«Графік на … · оновлено …»** з `city.today` / `updatedAt`. Після cron вкладка раз на хвилину питає `/schedule-meta.json` і сама `reload`, якщо на диску новіший графік.
+Сервер (`scripts/serve-map.mjs`) віддає `data/map.json` як `/city.json`, з fallback на старий `data/map-kamianske.json`. Поки процес живий — **щогодини** (і на старті) тягне `dump:schedule`; ДТЕК інколи міняє fact серед дня. `map:build` лише коли змінились `today`/`updatedAt`. У сайдбарі **«Графік на … · оновлено …»**. Вкладка раз на хвилину питає `/schedule-meta.json` і `reload`, якщо на диску новіший графік.
 
 ---
 

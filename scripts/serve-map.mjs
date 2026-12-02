@@ -5,8 +5,9 @@
  * Prefers data/map.json, falls back to data/map-kamianske.json.
  * Gzip-compresses JSON (and other text) when the client accepts it — map.json is multi‑MB.
  *
- * Internal schedule cron (Europe/Kyiv): first try at 00:05, then retry until
- * dump:schedule brings today's fact, then map:build. Disable with SCHEDULE_CRON=0.
+ * Internal schedule poll: dump:schedule every hour (DTEK may revise fact during the day);
+ * map:build only when today/updatedAt change. On boot — one check immediately.
+ * Disable with SCHEDULE_CRON=0. Interval: SCHEDULE_INTERVAL_MS (default 1h).
  */
 
 import { spawn } from 'node:child_process'
@@ -27,9 +28,8 @@ const MAP_CANDIDATES = [
 const DUMP_JSON = path.join(ROOT, 'data', 'dtek-dnem.json')
 const PORT = Number(process.env.PORT || 4173)
 const CRON_ENABLED = process.env.SCHEDULE_CRON !== '0'
-const CRON_HOUR = Number(process.env.SCHEDULE_CRON_HOUR ?? 0)
-const CRON_MINUTE = Number(process.env.SCHEDULE_CRON_MINUTE ?? 5)
-const RETRY_MS = Math.max(60_000, Number(process.env.SCHEDULE_RETRY_MS || 15 * 60_000))
+/** How often to re-check DTEK fact (default 1 hour). */
+const INTERVAL_MS = Math.max(60_000, Number(process.env.SCHEDULE_INTERVAL_MS || 60 * 60_000))
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -135,13 +135,12 @@ server.listen(PORT, '127.0.0.1', () => {
   console.log(`map http://127.0.0.1:${PORT}`)
   if (CRON_ENABLED) {
     console.log(
-      `schedule cron: ${String(CRON_HOUR).padStart(2, '0')}:${String(CRON_MINUTE).padStart(2, '0')} Europe/Kyiv` +
-        ` (retry every ${Math.round(RETRY_MS / 60_000)}m until today's fact; SCHEDULE_CRON=0 to disable)`,
+      `schedule poll: every ${Math.round(INTERVAL_MS / 60_000)}m` +
+        ` (boot check now; SCHEDULE_CRON=0 to disable)`,
     )
-    armScheduleCron()
-    void bootScheduleIfStale()
+    startSchedulePoll()
   } else {
-    console.log('schedule cron: disabled (SCHEDULE_CRON=0)')
+    console.log('schedule poll: disabled (SCHEDULE_CRON=0)')
   }
 })
 
@@ -152,38 +151,6 @@ function kyivToday() {
     month: '2-digit',
     day: '2-digit',
   }).format(new Date())
-}
-
-function kyivPartsNow() {
-  const parts = new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Europe/Kyiv',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(new Date())
-  const get = (type) => Number(parts.find((part) => part.type === type)?.value)
-  return {
-    year: get('year'),
-    month: get('month'),
-    day: get('day'),
-    hour: get('hour'),
-    minute: get('minute'),
-    second: get('second'),
-  }
-}
-
-/** Ms until next CRON_HOUR:CRON_MINUTE in Europe/Kyiv (not UTC wall clock). */
-function msUntilNextCron() {
-  const now = kyivPartsNow()
-  const nowSec = ((now.hour * 60 + now.minute) * 60 + now.second) * 1000
-  const targetSec = (CRON_HOUR * 60 + CRON_MINUTE) * 60 * 1000
-  let wait = targetSec - nowSec
-  if (wait <= 0) wait += 24 * 60 * 60 * 1000
-  return wait
 }
 
 async function readScheduleMeta() {
@@ -256,67 +223,36 @@ function scheduleHasToday(meta) {
   return Boolean(meta?.today && meta.today === kyivToday())
 }
 
-let cronTimer = null
-let retryTimer = null
+let pollTimer = null
 
-function clearRetry() {
-  if (retryTimer) {
-    clearTimeout(retryTimer)
-    retryTimer = null
-  }
+function armNextPoll() {
+  if (pollTimer) clearTimeout(pollTimer)
+  pollTimer = setTimeout(() => {
+    pollTimer = null
+    void tickScheduleRefresh({ reason: 'hourly' })
+  }, INTERVAL_MS)
+  console.log(`schedule: next poll in ${Math.round(INTERVAL_MS / 60_000)}m`)
 }
 
-function armRetry() {
-  clearRetry()
-  retryTimer = setTimeout(() => {
-    retryTimer = null
-    void tickScheduleRefresh({ reason: 'retry' })
-  }, RETRY_MS)
-  console.log(`schedule: no today's fact yet — retry in ${Math.round(RETRY_MS / 60_000)}m`)
-}
-
-function armScheduleCron() {
-  if (cronTimer) clearTimeout(cronTimer)
-  const wait = msUntilNextCron()
-  const at = new Date(Date.now() + wait)
-  console.log(`schedule: next cron in ${Math.round(wait / 60_000)}m (~${at.toISOString()})`)
-  cronTimer = setTimeout(() => {
-    cronTimer = null
-    void tickScheduleRefresh({ reason: 'cron' })
-  }, wait)
-}
-
-/** On process start: if dump still has yesterday's today — refresh now, don't wait for 00:05. */
-async function bootScheduleIfStale() {
-  const meta = await readScheduleMeta()
-  if (scheduleHasToday(meta)) {
-    console.log(`schedule: already today=${meta.today} (boot)`)
-    return
-  }
-  console.log(
-    `schedule: stale on boot (got ${meta.today || '∅'}, need ${kyivToday()}) — refreshing now`,
-  )
-  await tickScheduleRefresh({ reason: 'boot' })
+function startSchedulePoll() {
+  void tickScheduleRefresh({ reason: 'boot' })
 }
 
 async function tickScheduleRefresh({ reason }) {
   try {
     const meta = await refreshSchedulePipeline()
     if (scheduleHasToday(meta)) {
-      clearRetry()
       console.log(`schedule: ok today=${meta.today} updated=${meta.updatedAt || '?'} (${reason})`)
-      armScheduleCron()
-      return
+    } else {
+      console.warn(
+        `schedule: still not today (got ${meta.today || '∅'}, need ${kyivToday()}) after ${reason}` +
+          ` — will try again in ${Math.round(INTERVAL_MS / 60_000)}m`,
+      )
     }
-    console.warn(
-      `schedule: still stale (got ${meta.today || '∅'}, need ${kyivToday()}) after ${reason}`,
-    )
-    armRetry()
-    // Keep the daily arm so we don't drift if retries span past next midnight.
-    if (reason === 'cron' || !cronTimer) armScheduleCron()
   } catch (error) {
-    console.warn(`schedule: ${reason} failed (${error.message})`)
-    armRetry()
-    if (reason === 'cron' || !cronTimer) armScheduleCron()
+    console.warn(
+      `schedule: ${reason} failed (${error.message}) — next try in ${Math.round(INTERVAL_MS / 60_000)}m`,
+    )
   }
+  armNextPoll()
 }
