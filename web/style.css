@@ -101,6 +101,14 @@ body {
   cursor: pointer;
 }
 
+.schedule-meta {
+  margin: 0 0 6px;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
 .summary {
   margin: 0;
   color: var(--muted);

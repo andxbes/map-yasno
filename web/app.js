@@ -9,6 +9,7 @@ const DAY_STEPS = (24 * 60) / STEP_MIN
 const PLACE_KEY = 'map-yasno-place'
 
 const summary = document.querySelector('#summary')
+const scheduleMeta = document.querySelector('#schedule-meta')
 const list = document.querySelector('#groups')
 const placeSelect = document.querySelector('#place')
 const placeDock = document.querySelector('#place-dock')
@@ -61,7 +62,32 @@ const baseSummary = `${city.matchedBuildings.toLocaleString('uk')} будинк�
   (city.matchedStreets
     ? ` · ${city.matchedStreets.toLocaleString('uk')} вулиць`
     : '') +
-  ` на карті з ${city.dtekHouses.toLocaleString('uk')} адрес ДТЕК. Графік ${city.today || ''}.`
+  ` на карті з ${city.dtekHouses.toLocaleString('uk')} адрес ДТЕК.`
+
+function formatScheduleDay(isoDate) {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return isoDate || ''
+  const [year, month, day] = isoDate.split('-').map(Number)
+  return new Date(Date.UTC(year, month - 1, day)).toLocaleDateString('uk-UA', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'UTC',
+  })
+}
+
+function renderScheduleMeta() {
+  if (!scheduleMeta) return
+  if (!city.today) {
+    scheduleMeta.textContent = 'Графік: дата невідома'
+    return
+  }
+  const day = formatScheduleDay(city.today)
+  scheduleMeta.textContent = city.updatedAt
+    ? `Графік на ${day} · оновлено ${city.updatedAt}`
+    : `Графік на ${day}`
+}
+
+renderScheduleMeta()
 
 /** Centroids for cheap viewport group counts (buildings + street corridors). */
 function centroidIndex(features) {
@@ -765,5 +791,25 @@ function armMinuteTimer() {
 }
 
 armMinuteTimer()
+
+/** After server cron refreshes map.json, reload the tab so sidebar date/slots catch up. */
+async function checkScheduleMeta() {
+  try {
+    const res = await fetch('/schedule-meta.json', { cache: 'no-store' })
+    if (!res.ok) return
+    const meta = await res.json()
+    if (!meta?.today) return
+    if (meta.today === city.today && meta.updatedAt === city.updatedAt) return
+    console.info('schedule: newer map on disk', meta, '— reloading')
+    location.reload()
+  } catch {
+    // server mid-restart / offline
+  }
+}
+
+setInterval(checkScheduleMeta, 60_000)
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') void checkScheduleMeta()
+})
 
 if (window.matchMedia('(max-width: 800px)').matches) setPanelOpen(false)
