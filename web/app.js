@@ -449,9 +449,46 @@ function jumpToNow() {
   refreshView()
 }
 
-function nudgeMinute(steps) {
-  const base = followNow ? nowMinute() : selectedMinute
-  setSelectedMinute(base + steps * STEP_MIN, { follow: false })
+/** Groups whose on/off edges ←/→ and ± jump to (selection, else all painted groups). */
+function nudgeGroupIds() {
+  if (selected.size) return [...selected]
+  return city.groups.filter((group) => (group.onMap || 0) > 0).map((group) => group.id)
+}
+
+/** Minutes where any of the groups changes yes/no (slot boundaries). */
+function transitionMinutes(groupIds) {
+  const marks = new Set()
+  for (const id of groupIds) {
+    for (const slot of groupById.get(id)?.slots || []) {
+      if (slot.start > 0) marks.add(slot.start)
+      if (slot.end > 0 && slot.end < 24 * 60) marks.add(slot.end)
+    }
+  }
+  return [...marks].sort((a, b) => a - b)
+}
+
+/** ±1: jump to previous/next light switch, not ±10 min. Wraps within the day. */
+function nudgeMinute(direction) {
+  const step = direction < 0 ? -1 : 1
+  const base = snapMinute(followNow ? nowMinute() : selectedMinute)
+  const bounds = transitionMinutes(nudgeGroupIds())
+  if (!bounds.length) {
+    setSelectedMinute(base + step * STEP_MIN, { follow: false })
+    return
+  }
+  let next = null
+  if (step > 0) {
+    next = bounds.find((minute) => minute > base)
+  } else {
+    for (let i = bounds.length - 1; i >= 0; i -= 1) {
+      if (bounds[i] < base) {
+        next = bounds[i]
+        break
+      }
+    }
+  }
+  if (next == null) return
+  setSelectedMinute(next, { follow: false })
 }
 
 function setPanelOpen(open) {
@@ -727,7 +764,7 @@ for (const button of document.querySelectorAll('[data-nudge]')) {
   })
 }
 
-// Arrow keys nudge the schedule (±10 min). Capture before MapLibre pans the map.
+// Arrow keys jump to previous/next on↔off edge. Capture before MapLibre pans the map.
 document.addEventListener(
   'keydown',
   (event) => {
