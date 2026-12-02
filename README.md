@@ -201,10 +201,36 @@ npm run dump:dtek -- --place=auly --redo   # перезібрати лише А�
 | `npm run dump:houses` | повторний обхід вулиць: оновити групи (+ export + `data/group-drift-*.csv`); карта окремо через `map:build` |
 | `npm run map:build` | OSM + join → `data/map.json` |
 | `npm run map:refresh` | розклад + `map:build` (адреси не чіпає) |
-| `npm run map` | локальний сервер `web/` + `/city.json`; опитування розкладу **щогодини** (+ одразу на старті): `dump:schedule`, `map:build` лише якщо `today`/`updatedAt` змінились; інтервал `SCHEDULE_INTERVAL_MS` (default 1h); вимкнути: `SCHEDULE_CRON=0` |
+| `npm run map` | сервер `web/` + `/city.json`; опитування розкладу **щогодини** (+ boot): `dump:schedule`, `map:build` лише якщо `today`/`updatedAt` змінились; `SCHEDULE_INTERVAL_MS` (default 1h); `SCHEDULE_CRON=0` вимикає |
 | `npm run dump:city` | окремий дослідницький дамп Yasno API (не основний пайплайн карти) |
 
-Сервер (`scripts/serve-map.mjs`) віддає `data/map.json` як `/city.json`, з fallback на старий `data/map-kamianske.json`. Поки процес живий — **щогодини** (і на старті) тягне `dump:schedule`; ДТЕК інколи міняє fact серед дня. `map:build` лише коли змінились `today`/`updatedAt`. У сайдбарі **«Графік на … · оновлено …»**. Вкладка раз на хвилину питає `/schedule-meta.json` і `reload`, якщо на диску новіший графік.
+Сервер (`scripts/serve-map.mjs`) віддає `data/map.json` як `/city.json`, з fallback на старий `data/map-kamianske.json`. Поки процес живий — **щогодини** (і на старті) тягне `dump:schedule`; ДТЕК інколи міняє fact серед дня. `map:build` лише коли змінились `today`/`updatedAt` (запис `map.json` атомарний через `.part`). У сайдбарі **«Графік на … · оновлено …»**. Вкладка раз на хвилину питає легкий `/schedule-meta.json` (`data/schedule-meta.json`) і `reload`, якщо на диску новіший графік.
+
+**Публічний доступ / проброс порту.** Без налаштувань — лише localhost (`http://127.0.0.1:4173`). Порт і домен/IP можна задати через env **або** файл `config/serve.env` (приклад: `config/serve.env.example`; сам `serve.env` у `.gitignore`):
+
+```bash
+cp config/serve.env.example config/serve.env
+# edit: PORT=…  PUBLIC_HOST=…
+npm run map
+```
+
+```bash
+# те саме без файлу:
+PORT=4173 PUBLIC_HOST=map.example.com npm run map
+```
+
+| Ключ | Default | Що робить |
+|------|---------|-----------|
+| `PORT` | `4173` | порт |
+| `PUBLIC_HOST` | _(порожньо)_ | публічний домен або IP (через кому); alias `DOMAIN` |
+| `BIND` | `127.0.0.1`, або `0.0.0.0` якщо є `PUBLIC_HOST` | на чому слухати (`HOST=` теж ок) |
+| `ALLOWED_HOSTS` | localhost + `PUBLIC_HOST` | явний список `Host`; `*` — вимкнути перевірку |
+| `MAX_CONNECTIONS` | `64` | ліміт одночасних з’єднань |
+| `RATE_LIMIT` | `90` | макс. запитів на IP за хвилину |
+
+Shell-env має пріоритет над значеннями з `config/serve.env`.
+
+Лише GET/HEAD; чужі методи → 405; чужий `Host` → 421; оверліміт → 429. Дамп `dtek-dnem.json` і checkpoint **не** віддаються по HTTP. `/city.json` — публічні адреси/групи за задумом продукту.
 
 ---
 

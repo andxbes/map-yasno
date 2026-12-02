@@ -1,18 +1,24 @@
 #!/usr/bin/env node
 /**
- * Static map: http://127.0.0.1:4173
- * Serves web/ and the built map JSON as /city.json
- * Prefers data/map.json, falls back to data/map-kamianske.json.
- * Gzip-compresses JSON (and other text) when the client accepts it — map.json is multi‑MB.
+ * Static map server: web/ + data/map.json as /city.json
+ * Prefer data/map.json, fallback data/map-kamianske.json.
+ * Gzip for compressible types when Accept-Encoding includes gzip.
  *
- * Internal schedule poll: dump:schedule every hour (DTEK may revise fact during the day);
- * map:build only when today/updatedAt change. On boot — one check immediately.
- * Disable with SCHEDULE_CRON=0. Interval: SCHEDULE_INTERVAL_MS (default 1h).
+ * Schedule poll: dump:schedule every hour (+ boot); map:build when today/updatedAt change.
+ * SCHEDULE_CRON=0 disables. SCHEDULE_INTERVAL_MS (default 1h, min 60s).
+ *
+ * Bind / Host (default = localhost only):
+ *   PORT=4173
+ *   PUBLIC_HOST=map.example.com   # or IP; comma-separated; also DOMAIN=
+ *   BIND=0.0.0.0                  # optional; auto 0.0.0.0 when PUBLIC_HOST set
+ *   ALLOWED_HOSTS=*               # skip Host check (override)
+ *
+ * Same keys can live in config/serve.env (shell env wins if already set).
  */
 
 import { spawn } from 'node:child_process'
-import { createReadStream } from 'node:fs'
-import { access, readFile, stat } from 'node:fs/promises'
+import { createReadStream, existsSync, readFileSync } from 'node:fs'
+import { access, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { pipeline } from 'node:stream/promises'
 import { createGzip } from 'node:zlib'
@@ -20,13 +26,50 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const SERVE_ENV_PATH = path.join(ROOT, 'config', 'serve.env')
+
+/** Load KEY=value from file into process.env when the key is not already set. */
+function loadEnvFile(filePath) {
+  if (!existsSync(filePath)) return false
+  const text = readFileSync(filePath, 'utf8')
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (!trimmed || trimmed.startsWith('#')) continue
+    const eq = trimmed.indexOf('=')
+    if (eq <= 0) continue
+    const key = trimmed.slice(0, eq).trim()
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue
+    if (process.env[key] !== undefined) continue
+    let value = trimmed.slice(eq + 1).trim()
+    if (
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"))
+    ) {
+      value = value.slice(1, -1)
+    }
+    process.env[key] = value
+  }
+  return true
+}
+
+const serveEnvLoaded = loadEnvFile(SERVE_ENV_PATH)
+
 const WEB = path.join(ROOT, 'web')
 const MAP_CANDIDATES = [
   path.join(ROOT, 'data', 'map.json'),
   path.join(ROOT, 'data', 'map-kamianske.json'),
 ]
 const DUMP_JSON = path.join(ROOT, 'data', 'dtek-dnem.json')
+const META_JSON = path.join(ROOT, 'data', 'schedule-meta.json')
 const PORT = Number(process.env.PORT || 4173)
+const PUBLIC_HOSTS = String(process.env.PUBLIC_HOST || process.env.DOMAIN || '')
+  .split(',')
+  .map((value) => value.trim().toLowerCase())
+  .filter(Boolean)
+const BIND =
+  process.env.BIND ||
+  process.env.HOST ||
+  (PUBLIC_HOSTS.length ? '0.0.0.0' : '127.0.0.1')
 const CRON_ENABLED = process.env.SCHEDULE_CRON !== '0'
 /** How often to re-check DTEK fact (default 1 hour). */
 const INTERVAL_MS = Math.max(60_000, Number(process.env.SCHEDULE_INTERVAL_MS || 60 * 60_000))
@@ -41,6 +84,48 @@ const TYPES = {
 
 const COMPRESSIBLE = new Set(['.html', '.js', '.css', '.json', '.svg'])
 
+/** Max concurrent HTTP connections (DoS guard). */
+const MAX_CONNECTIONS = Math.max(20, Number(process.env.MAX_CONNECTIONS || 64))
+/** Per-IP request budget per window. */
+const RATE_LIMIT = Math.max(10, Number(process.env.RATE_LIMIT || 90))
+const RATE_WINDOW_MS = 60_000
+
+function hostVariants(host) {
+  const value = String(host || '').trim().toLowerCase()
+  if (!value) return []
+  const out = new Set([value])
+  if (!value.includes(':') && !value.startsWith('[')) {
+    out.add(`${value}:${PORT}`)
+  }
+  return [...out]
+}
+
+function defaultAllowedHosts() {
+  const hosts = new Set([
+    ...hostVariants('127.0.0.1'),
+    ...hostVariants('localhost'),
+    ...hostVariants('[::1]'),
+  ])
+  if (BIND && BIND !== '0.0.0.0' && BIND !== '::') {
+    for (const item of hostVariants(BIND)) hosts.add(item)
+  }
+  for (const pub of PUBLIC_HOSTS) {
+    for (const item of hostVariants(pub)) hosts.add(item)
+  }
+  return hosts
+}
+
+const ALLOWED_HOSTS_RAW = (process.env.ALLOWED_HOSTS || '').trim()
+const ALLOW_ANY_HOST = ALLOWED_HOSTS_RAW === '*'
+const ALLOWED_HOSTS = ALLOW_ANY_HOST
+  ? null
+  : new Set(
+      (ALLOWED_HOSTS_RAW
+        ? ALLOWED_HOSTS_RAW.split(',').flatMap((h) => hostVariants(h))
+        : [...defaultAllowedHosts()]
+      ).map((h) => h.toLowerCase()),
+    )
+
 async function resolveCityFile() {
   for (const full of MAP_CANDIDATES) {
     try {
@@ -53,43 +138,164 @@ async function resolveCityFile() {
   return MAP_CANDIDATES[0]
 }
 
+function underWebRoot(full) {
+  const rel = path.relative(WEB, full)
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))
+}
+
 function filePath(urlPath, cityFile) {
   if (urlPath === '/city.json') return cityFile
   const rel = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '')
+  if (rel.includes('\0') || path.isAbsolute(rel)) return null
   const full = path.resolve(WEB, rel)
-  if (!full.startsWith(WEB)) return null
+  if (!underWebRoot(full)) return null
   return full
 }
 
-async function scheduleMetaPayload() {
-  const cityFile = await resolveCityFile()
+function clientIp(req) {
+  const raw = req.socket?.remoteAddress || ''
+  return raw.startsWith('::ffff:') ? raw.slice(7) : raw || 'unknown'
+}
+
+const rateBuckets = new Map()
+
+function takeRateToken(ip) {
+  const now = Date.now()
+  let bucket = rateBuckets.get(ip)
+  if (!bucket || now >= bucket.resetAt) {
+    bucket = { count: 0, resetAt: now + RATE_WINDOW_MS }
+    rateBuckets.set(ip, bucket)
+  }
+  bucket.count += 1
+  if (rateBuckets.size > 5000) {
+    for (const [key, value] of rateBuckets) {
+      if (now >= value.resetAt) rateBuckets.delete(key)
+    }
+  }
+  return bucket.count <= RATE_LIMIT
+}
+
+function hostAllowed(req) {
+  if (ALLOW_ANY_HOST) return true
+  const host = String(req.headers.host || '')
+    .trim()
+    .toLowerCase()
+  if (!host) return false
+  return ALLOWED_HOSTS.has(host)
+}
+
+async function atomicWriteJson(filePathAbs, value) {
+  const body = `${JSON.stringify(value)}\n`
+  const partial = `${filePathAbs}.part`
+  await writeFile(partial, body)
+  await rename(partial, filePathAbs)
+}
+
+async function writeScheduleMetaFile(meta) {
+  await atomicWriteJson(META_JSON, {
+    today: meta?.today || null,
+    updatedAt: meta?.updatedAt || null,
+  })
+}
+
+async function readScheduleMetaFile() {
   try {
+    const meta = JSON.parse(await readFile(META_JSON, 'utf8'))
+    return {
+      today: meta.today || null,
+      updatedAt: meta.updatedAt || null,
+    }
+  } catch {
+    return null
+  }
+}
+
+async function readScheduleMetaFromDump() {
+  try {
+    const dump = JSON.parse(await readFile(DUMP_JSON, 'utf8'))
+    return {
+      today: dump.schedule?.today || dump.meta?.today || null,
+      updatedAt: dump.schedule?.updatedAt || dump.meta?.scheduleUpdatedAt || null,
+    }
+  } catch {
+    return { today: null, updatedAt: null }
+  }
+}
+
+async function readScheduleMetaFromMap() {
+  try {
+    const cityFile = await resolveCityFile()
     const map = JSON.parse(await readFile(cityFile, 'utf8'))
     return {
       today: map.today || null,
       updatedAt: map.updatedAt || null,
     }
   } catch {
-    const dump = await readScheduleMeta()
-    return dump
+    return null
   }
 }
 
-const server = createServer(async (req, res) => {
-  const url = new URL(req.url || '/', 'http://127.0.0.1')
+/** Prefer tiny sidecar; rebuild once from dump/map if missing. Never parse map on every poll. */
+async function scheduleMetaPayload() {
+  const cached = await readScheduleMetaFile()
+  if (cached && (cached.today || cached.updatedAt)) return cached
+  const fromDump = await readScheduleMetaFromDump()
+  if (fromDump.today || fromDump.updatedAt) {
+    await writeScheduleMetaFile(fromDump)
+    return fromDump
+  }
+  const fromMap = await readScheduleMetaFromMap()
+  if (fromMap) {
+    await writeScheduleMetaFile(fromMap)
+    return fromMap
+  }
+  return { today: null, updatedAt: null }
+}
 
-  // Tiny probe so the open tab can reload after cron refresh without caching multi‑MB city.json.
+const server = createServer(async (req, res) => {
+  const method = req.method || 'GET'
+  if (method !== 'GET' && method !== 'HEAD') {
+    res.writeHead(405, { Allow: 'GET, HEAD' }).end()
+    return
+  }
+
+  if (!hostAllowed(req)) {
+    res.writeHead(421, { 'Content-Type': 'text/plain; charset=utf-8' })
+    res.end('Misdirected Request\n')
+    return
+  }
+
+  const ip = clientIp(req)
+  if (!takeRateToken(ip)) {
+    res.writeHead(429, {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Retry-After': '60',
+    })
+    res.end('Too Many Requests\n')
+    return
+  }
+
+  let url
+  try {
+    url = new URL(req.url || '/', 'http://127.0.0.1')
+  } catch {
+    res.writeHead(400).end()
+    return
+  }
+
   if (url.pathname === '/schedule-meta.json') {
     try {
       const body = JSON.stringify(await scheduleMetaPayload())
       res.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',
         'Cache-Control': 'no-store',
+        'Content-Length': Buffer.byteLength(body),
       })
-      res.end(body)
-    } catch (error) {
+      if (method === 'HEAD') res.end()
+      else res.end(body)
+    } catch {
       res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' })
-      res.end(JSON.stringify({ error: String(error.message || error) }))
+      res.end(JSON.stringify({ error: 'schedule meta unavailable' }))
     }
     return
   }
@@ -107,15 +313,20 @@ const server = createServer(async (req, res) => {
     const ext = path.extname(full)
     const type = TYPES[ext] || 'application/octet-stream'
     const acceptGzip = /\bgzip\b/.test(req.headers['accept-encoding'] || '')
-    const useGzip = acceptGzip && COMPRESSIBLE.has(ext)
+    const useGzip = method !== 'HEAD' && acceptGzip && COMPRESSIBLE.has(ext)
     const headers = {
       'Content-Type': type,
       'Cache-Control': 'no-cache',
       Vary: 'Accept-Encoding',
+      'X-Content-Type-Options': 'nosniff',
     }
     if (useGzip) headers['Content-Encoding'] = 'gzip'
     else headers['Content-Length'] = info.size
     res.writeHead(200, headers)
+    if (method === 'HEAD') {
+      res.end()
+      return
+    }
     const stream = createReadStream(full)
     if (useGzip) await pipeline(stream, createGzip({ level: 6 }), res)
     else await pipeline(stream, res)
@@ -131,8 +342,25 @@ const server = createServer(async (req, res) => {
   }
 })
 
-server.listen(PORT, '127.0.0.1', () => {
-  console.log(`map http://127.0.0.1:${PORT}`)
+server.maxConnections = MAX_CONNECTIONS
+server.requestTimeout = 30_000
+server.headersTimeout = 10_000
+server.keepAliveTimeout = 5_000
+server.timeout = 60_000
+
+server.listen(PORT, BIND, () => {
+  if (serveEnvLoaded) console.log(`config: ${path.relative(ROOT, SERVE_ENV_PATH)}`)
+  const localUrl = `http://127.0.0.1:${PORT}`
+  console.log(`map ${localUrl} (bind ${BIND})`)
+  if (PUBLIC_HOSTS.length) {
+    for (const pub of PUBLIC_HOSTS) {
+      const host = pub.includes(':') || pub.startsWith('[') ? pub : `${pub}:${PORT}`
+      console.log(`public http://${host}`)
+    }
+  }
+  if (ALLOW_ANY_HOST) console.log('host check: disabled (ALLOWED_HOSTS=*)')
+  else console.log(`host check: ${[...ALLOWED_HOSTS].join(', ')}`)
+  console.log(`limits: maxConnections=${MAX_CONNECTIONS} rate=${RATE_LIMIT}/min/ip`)
   if (CRON_ENABLED) {
     console.log(
       `schedule poll: every ${Math.round(INTERVAL_MS / 60_000)}m` +
@@ -154,15 +382,9 @@ function kyivToday() {
 }
 
 async function readScheduleMeta() {
-  try {
-    const dump = JSON.parse(await readFile(DUMP_JSON, 'utf8'))
-    return {
-      today: dump.schedule?.today || dump.meta?.today || null,
-      updatedAt: dump.schedule?.updatedAt || dump.meta?.scheduleUpdatedAt || null,
-    }
-  } catch {
-    return { today: null, updatedAt: null }
-  }
+  const cached = await readScheduleMetaFile()
+  if (cached && (cached.today || cached.updatedAt)) return cached
+  return readScheduleMetaFromDump()
 }
 
 function runNode(script, args = []) {
@@ -202,7 +424,8 @@ async function refreshSchedulePipeline() {
       `schedule: dump:schedule (was today=${before.today || '?'} updated=${before.updatedAt || '?'})`,
     )
     await runNode(path.join(ROOT, 'scripts/dump-dtek.mjs'), ['--phase=schedule'])
-    const afterDump = await readScheduleMeta()
+    const afterDump = await readScheduleMetaFromDump()
+    await writeScheduleMetaFile(afterDump)
     const changed =
       afterDump.today !== before.today || afterDump.updatedAt !== before.updatedAt
     if (!changed) {
@@ -213,7 +436,8 @@ async function refreshSchedulePipeline() {
     }
     console.log(`schedule: map:build (today=${afterDump.today || '?'})`)
     await runNode(path.join(ROOT, 'scripts/build-map.mjs'))
-    return afterDump
+    const afterBuild = (await readScheduleMetaFile()) || afterDump
+    return afterBuild
   } finally {
     refreshBusy = false
   }

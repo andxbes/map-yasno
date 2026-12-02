@@ -1064,7 +1064,18 @@ async function main() {
   }
 
   await mkdir(path.dirname(outPath), { recursive: true })
-  await writeFile(outPath, JSON.stringify(payload))
+  const partial = `${outPath}.part`
+  await writeFile(partial, JSON.stringify(payload))
+  await rename(partial, outPath)
+
+  const metaPath = path.join(path.dirname(outPath), 'schedule-meta.json')
+  const metaPartial = `${metaPath}.part`
+  await writeFile(
+    metaPartial,
+    `${JSON.stringify({ today: payload.today || null, updatedAt: payload.updatedAt || null })}\n`,
+  )
+  await rename(metaPartial, metaPath)
+
   console.log(
     `wrote ${outPath} places=${placeMeta.length} buildings=${buildingFeatures.length} streetSegs=${streetFeatures.length} matchedStreets=${matchedStreets} dtek=${dtekHouses}`,
   )
