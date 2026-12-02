@@ -27,20 +27,45 @@ const OVERPASS_ENDPOINTS = [
   'https://overpass-api.de/api/interpreter',
 ]
 /** Public Overpass is shared — bursty builds get 502 "queue full". Be polite. */
-const OVERPASS_RETRIES = 8
+const OVERPASS_RETRIES = Math.max(2, Number(process.env.OVERPASS_RETRIES || 5))
 const OVERPASS_RETRY_STATUSES = new Set([429, 502, 503, 504])
-const OVERPASS_GAP_MS = Number(process.env.OVERPASS_GAP_MS || 10_000)
+/** Gap between queries (default 20s). Capacity hits also arm a longer cooldown. */
+const OVERPASS_GAP_MS = Number(process.env.OVERPASS_GAP_MS || 20_000)
+const OVERPASS_CAPACITY_COOLDOWN_MS = Number(process.env.OVERPASS_CAPACITY_COOLDOWN_MS || 90_000)
 let lastOverpassAt = 0
+let overpassCoolUntil = 0
+let overpassEndpointIndex = 0
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
+function isCapacityMessage(text) {
+  return /queue is full|at capacity|too many requests|rate_limited/i.test(String(text || ''))
+}
+
 async function paceOverpass() {
-  const wait = lastOverpassAt + OVERPASS_GAP_MS - Date.now()
+  const now = Date.now()
+  const coolWait = overpassCoolUntil - now
+  const gapWait = lastOverpassAt + OVERPASS_GAP_MS - now
+  const wait = Math.max(coolWait, gapWait, 0)
   if (wait > 0) {
-    console.log(`osm: pacing ${wait}ms (gap ${OVERPASS_GAP_MS}ms between queries)`)
+    console.log(
+      `osm: pacing ${wait}ms (gap ${OVERPASS_GAP_MS}ms` +
+        (coolWait > 0 ? `, capacity cooldown` : '') +
+        `)`,
+    )
     await sleep(wait)
+  }
+}
+
+function armCapacityCooldown(reason) {
+  const until = Date.now() + OVERPASS_CAPACITY_COOLDOWN_MS
+  if (until > overpassCoolUntil) {
+    overpassCoolUntil = until
+    console.warn(
+      `osm: capacity signal (${reason}) — cooling ${Math.round(OVERPASS_CAPACITY_COOLDOWN_MS / 1000)}s before next Overpass hit`,
+    )
   }
 }
 
@@ -89,13 +114,17 @@ function isRetryableOverpassError(error) {
 async function fetchOverpass(query, { allowEmpty = false } = {}) {
   const body = new URLSearchParams({ data: query })
   let lastError
+  // Stick to one mirror for 2 tries before rotating — reduces cross-mirror stampede.
   for (let attempt = 0; attempt < OVERPASS_RETRIES; attempt += 1) {
-    const endpoint = OVERPASS_ENDPOINTS[attempt % OVERPASS_ENDPOINTS.length]
+    if (attempt > 0 && attempt % 2 === 0) {
+      overpassEndpointIndex = (overpassEndpointIndex + 1) % OVERPASS_ENDPOINTS.length
+    }
+    const endpoint = OVERPASS_ENDPOINTS[overpassEndpointIndex % OVERPASS_ENDPOINTS.length]
     const host = new URL(endpoint).host
     await paceOverpass()
     if (attempt > 0) {
-      // 10s, 20s, 40s… capped at 3 min — queue-full needs real cooldown
-      const delayMs = Math.min(180_000, 10_000 * 2 ** (attempt - 1))
+      // 20s, 40s, 80s… capped at 3 min on top of capacity cooldown
+      const delayMs = Math.min(180_000, 20_000 * 2 ** (attempt - 1))
       console.log(`osm: retry ${attempt}/${OVERPASS_RETRIES - 1} via ${host} in ${Math.round(delayMs / 1000)}s`)
       await sleep(delayMs)
     } else {
@@ -117,6 +146,9 @@ async function fetchOverpass(query, { allowEmpty = false } = {}) {
         const snippet = text.replace(/\s+/g, ' ').slice(0, 160)
         const error = new Error(`Overpass HTTP ${response.status} (${host}): ${snippet}`)
         error.status = response.status
+        if (isCapacityMessage(snippet) || response.status === 429 || response.status === 502) {
+          armCapacityCooldown(`${response.status} ${host}`)
+        }
         if (!OVERPASS_RETRY_STATUSES.has(response.status)) throw error
         lastError = error
         console.warn(`osm: ${error.message}`)
@@ -128,7 +160,10 @@ async function fetchOverpass(query, { allowEmpty = false } = {}) {
       } catch {
         const error = new Error(`Overpass did not return JSON (${host}): ${text.slice(0, 160)}`)
         error.status = 502
-        throw error
+        armCapacityCooldown(`non-json ${host}`)
+        lastError = error
+        console.warn(`osm: ${error.message}`)
+        continue
       }
       if (!Array.isArray(parsed.elements)) {
         throw new Error(parsed.remark || `Overpass returned no elements (${host})`)
@@ -140,6 +175,9 @@ async function fetchOverpass(query, { allowEmpty = false } = {}) {
     } catch (error) {
       lastError = error
       console.warn(`osm: ${error.message || error}`)
+      if (isCapacityMessage(error.message) || error.name === 'TimeoutError') {
+        armCapacityCooldown(error.name || 'error')
+      }
       if (!isRetryableOverpassError(error)) throw error
     }
   }
@@ -347,7 +385,8 @@ function splitOsmElements(elements) {
 
 /**
  * Download OSM caches for a place. Uses one combined Overpass query when both
- * files are missing (half the load). Soft-fails to empty JSON so the build can finish.
+ * files are missing (half the load). On failure does NOT write empty cache
+ * (so the next build can retry); this run continues with in-memory empty OSM.
  */
 async function ensureOsmFiles(place) {
   const buildingsPath = path.resolve(ROOT, osmBuildingsFile(place))
@@ -355,7 +394,7 @@ async function ensureOsmFiles(place) {
   const needBuildings = !(await pathExists(buildingsPath))
   const needStreets = !(await pathExists(streetsPath))
   if (!needBuildings && !needStreets) {
-    return { buildingsPath, streetsPath }
+    return { buildingsPath, streetsPath, buildingsOsm: null, streetsOsm: null }
   }
 
   const download = async (kind, query) => {
@@ -367,11 +406,16 @@ async function ensureOsmFiles(place) {
       return { elements: parsed.elements || [], host }
     } catch (error) {
       console.warn(
-        `osm: giving up on ${place.id} ${kind} (${error.message || error}) — writing empty cache, re-run map:build later`,
+        `osm: giving up on ${place.id} ${kind} (${error.message || error}) — no cache written, retry later`,
       )
-      return { elements: [], host: null }
+      return { elements: null, host: null }
     }
   }
+
+  /** @type {{ elements?: unknown[] } | null} */
+  let buildingsOsm = null
+  /** @type {{ elements?: unknown[] } | null} */
+  let streetsOsm = null
 
   if (needBuildings && needStreets) {
     console.log(`osm: combined buildings+streets for ${place.label}`)
@@ -385,25 +429,42 @@ async function ensureOsmFiles(place) {
       )
     } catch (error) {
       console.warn(
-        `osm: combined fetch failed for ${place.id} (${error.message || error}) — empty caches`,
+        `osm: combined fetch failed for ${place.id} (${error.message || error}) — leave caches missing`,
       )
-      await writeOsmJson(buildingsPath, [])
-      await writeOsmJson(streetsPath, [])
+      buildingsOsm = { elements: [] }
+      streetsOsm = { elements: [] }
     }
-    return { buildingsPath, streetsPath }
+    return { buildingsPath, streetsPath, buildingsOsm, streetsOsm }
   }
 
   if (needBuildings) {
     const { elements, host } = await download('buildings', buildingsQuery(place))
-    await writeOsmJson(buildingsPath, elements)
-    if (host) console.log(`osm: wrote ${elements.length} buildings from ${host}`)
+    if (elements) {
+      await writeOsmJson(buildingsPath, elements)
+      if (host) console.log(`osm: wrote ${elements.length} buildings from ${host}`)
+    } else {
+      buildingsOsm = { elements: [] }
+    }
   }
   if (needStreets) {
     const { elements, host } = await download('streets', streetsQuery(place))
-    await writeOsmJson(streetsPath, elements)
-    if (host) console.log(`osm: wrote ${elements.length} streets from ${host}`)
+    if (elements) {
+      await writeOsmJson(streetsPath, elements)
+      if (host) console.log(`osm: wrote ${elements.length} streets from ${host}`)
+    } else {
+      streetsOsm = { elements: [] }
+    }
   }
-  return { buildingsPath, streetsPath }
+  return { buildingsPath, streetsPath, buildingsOsm, streetsOsm }
+}
+
+async function readOsmJsonOrEmpty(full, inline) {
+  if (inline) return inline
+  try {
+    return JSON.parse(await readFile(full, 'utf8'))
+  } catch {
+    return { elements: [] }
+  }
 }
 
 function indexAddresses(addresses) {
@@ -949,12 +1010,12 @@ async function main() {
   /** @type {Map<string, { elements?: unknown[] }>} */
   const streetsOsmByPlaceId = new Map()
   for (const place of activePlaces) {
-    const { buildingsPath, streetsPath } = await ensureOsmFiles(place)
+    const ensured = await ensureOsmFiles(place)
     streetsOsmByPlaceId.set(place.id, {
-      buildingsPath,
-      streetsPath,
-      buildingsOsm: JSON.parse(await readFile(buildingsPath, 'utf8')),
-      streetsOsm: JSON.parse(await readFile(streetsPath, 'utf8')),
+      buildingsPath: ensured.buildingsPath,
+      streetsPath: ensured.streetsPath,
+      buildingsOsm: await readOsmJsonOrEmpty(ensured.buildingsPath, ensured.buildingsOsm),
+      streetsOsm: await readOsmJsonOrEmpty(ensured.streetsPath, ensured.streetsOsm),
     })
   }
   const osmPartsByCity = osmStreetPartsByCity(

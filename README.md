@@ -175,7 +175,7 @@ npm run dump:dtek -- --place=auly --redo   # перезібрати лише А�
 - камера центрується на вибраному place, а не `fitBounds` по всьому регіону;
 - **вулиці OSM** як шар поруч із будинками (окремі файли `data/osm-streets-{id}.json`).
 
-**Overpass** — спільний публічний API. Багато place’ів підряд легко ловлять `502 queue full`. Білд: один combined-запит на place (будинки+вулиці), пауза `OVERPASS_GAP_MS` (default 10s) між запитами, довгий backoff, при провалі — порожній кеш і білд іде далі (потім `map:build` лише докачає відсутні файли). Вже скачані `data/osm-*.json` не чіпає.
+**Overpass** — спільний публічний API (часто сам `at capacity`, не лише від нас). Білд: один combined-запит на place, пауза `OVERPASS_GAP_MS` (default **20s**), при `queue full` — cooldown `OVERPASS_CAPACITY_COOLDOWN_MS` (default **90s**), менше ретраїв і sticky-дзеркало. При провалі **не** пише порожній кеш (наступний `map:build` спробує знову); цей прогін іде з порожнім OSM для place. Вже скачані `data/osm-*.json` не чіпає — після schedule-only refresh Overpass не дергається.
 
 Якщо стане тісно далі: різати фічі по viewport / vector tiles, або вантажити place’і окремими шарами — це вже наступний етап.
 
