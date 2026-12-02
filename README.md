@@ -227,8 +227,9 @@ PORT=4173 PUBLIC_HOST=map.example.com npm run map
 | `ALLOWED_HOSTS` | localhost + `PUBLIC_HOST` | явний список `Host`; `*` — вимкнути перевірку |
 | `MAX_CONNECTIONS` | `64` | ліміт одночасних з’єднань |
 | `RATE_LIMIT` | `90` | макс. запитів на IP за хвилину |
+| `CLOCK_OFFSET_MINUTES` | `0` | лише серверний «сьогодні» для cron (`kyivToday`); якщо Termux на **+2 год** → `-120`. UI «зараз» = годинник **браузера** |
 
-Shell-env має пріоритет над значеннями з `config/serve.env`.
+Shell-env має пріоритет над значеннями з `config/serve.env`. Якщо на карті «зараз» кривий — правити час на пристрої, з якого відкриваєш сайт (не ДТЕК). Offset у `serve.env` лише щоб cron на Termux не плутав дату.
 
 Лише GET/HEAD; чужі методи → 405; чужий `Host` → 421; оверліміт → 429. Дамп `dtek-dnem.json` і checkpoint **не** віддаються по HTTP. `/city.json` — публічні адреси/групи за задумом продукту.
 

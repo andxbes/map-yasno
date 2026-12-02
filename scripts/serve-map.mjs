@@ -70,6 +70,8 @@ const BIND =
   process.env.BIND ||
   process.env.HOST ||
   (PUBLIC_HOSTS.length ? '0.0.0.0' : '127.0.0.1')
+/** When Termux/proot clock is skewed (e.g. +2h), set CLOCK_OFFSET_MINUTES=-120. */
+const CLOCK_OFFSET_MINUTES = Number(process.env.CLOCK_OFFSET_MINUTES || 0) || 0
 const CRON_ENABLED = process.env.SCHEDULE_CRON !== '0'
 /** How often to re-check DTEK fact (default 1 hour). */
 const INTERVAL_MS = Math.max(60_000, Number(process.env.SCHEDULE_INTERVAL_MS || 60 * 60_000))
@@ -350,6 +352,9 @@ server.timeout = 60_000
 
 server.listen(PORT, BIND, () => {
   if (serveEnvLoaded) console.log(`config: ${path.relative(ROOT, SERVE_ENV_PATH)}`)
+  if (CLOCK_OFFSET_MINUTES) {
+    console.log(`clock offset: ${CLOCK_OFFSET_MINUTES} min (wall ${wallClockNow().toISOString()})`)
+  }
   const localUrl = `http://127.0.0.1:${PORT}`
   console.log(`map ${localUrl} (bind ${BIND})`)
   if (PUBLIC_HOSTS.length) {
@@ -372,13 +377,17 @@ server.listen(PORT, BIND, () => {
   }
 })
 
+function wallClockNow() {
+  return new Date(Date.now() + CLOCK_OFFSET_MINUTES * 60_000)
+}
+
 function kyivToday() {
   return new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Europe/Kyiv',
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
-  }).format(new Date())
+  }).format(wallClockNow())
 }
 
 async function readScheduleMeta() {
