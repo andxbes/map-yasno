@@ -70,7 +70,7 @@ proot-distro login ubuntu -- bash -c "
         done && \
         echo 'git pull successful, continuing...' && \
         npm i && \
-        npm run build && \
-        npm run start;
+        npm run map:refresh && \
+        npm run map;
 "
 ```
