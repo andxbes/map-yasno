@@ -84,7 +84,7 @@ function parseArgs(argv) {
   const out = {
     city: '',
     place: '', // empty = all enabled from config
-    delayMs: 400,
+    delayMs: 800,
     phase: 'all', // houses | schedule | export | status | all
     maxStreets: 0,
     reset: null, // houses | all
