@@ -40,8 +40,8 @@ apt install libatomic1
 apt install libstdc++6 
 nvm install 22
 
-git clone https://github.com/andxbes/situation-in-the-city.git 
-cd situation-in-the-city
+git clone https://github.com/andxbes/map-yasno.git
+cd map-yasno
 
 npm i 
 nano .env 
@@ -63,7 +63,7 @@ proot-distro login ubuntu -- bash -c "
     [ -s \"\$NVM_DIR/bash_completion\" ] && \\. \"\$NVM_DIR/bash_completion\"; # Загружаем автодополнение для bash, если нужно
     nvm use --lts; # Активируем LTS-версию Node.js
 
-    cd ~/situation-in-the-city && \
+    cd ~/map-yasno && \
         while ! git pull; do \
             echo 'git pull failed, retrying in 30 seconds...'; \
             sleep 30; \
