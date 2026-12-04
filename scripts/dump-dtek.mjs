@@ -19,7 +19,10 @@
  * --redo / dump:houses / --reset=houses. phase=schedule only refreshes slots.
  *
  * Talks to DTEK over plain HTTP: Yii2 CSRF + POST /ua/ajax
- * (getStreets / getHomeNum). No browser.
+ * (getStreets / getHomeNum). No browser automation.
+ *
+ * If Imperva lets the browser through but Node gets 403, seed cookies:
+ *   DTEK_COOKIE=... in config/serve.env (preferred) or config/dtek.cookies
  *
  * Checkpoint: data/checkpoint-dtek-dnem.json
  * Result:     data/dtek-dnem.json
@@ -29,6 +32,7 @@ import { randomBytes } from 'node:crypto'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { loadEnvFile } from './load-env.mjs'
 import {
   coverageForPlaces,
   dtekCitiesForPlaces,
@@ -41,6 +45,7 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(__dirname, '..')
 const DATA_DIR = path.join(ROOT, 'data')
+loadEnvFile(path.join(ROOT, 'config', 'serve.env'))
 
 const PAGE = 'https://www.dtek-dnem.com.ua/ua/shutdowns'
 const AJAX = 'https://www.dtek-dnem.com.ua/ua/ajax'
@@ -49,6 +54,37 @@ const HTTP_UA =
 /** Forces getHomeNum to include full fact/preset payloads. */
 const FORCE_UPDATE_FACT = '01.01.2000 00:00'
 const FETCH_STATUS_PATH = path.join(DATA_DIR, 'schedule-fetch.json')
+const COOKIE_FILE = path.join(ROOT, 'config', 'dtek.cookies')
+
+function parseCookieHeader(raw) {
+  /** @type {Map<string, string>} */
+  const jar = new Map()
+  for (const part of String(raw || '').split(';')) {
+    const trimmed = part.trim()
+    if (!trimmed || trimmed.startsWith('#')) continue
+    const eq = trimmed.indexOf('=')
+    if (eq <= 0) continue
+    jar.set(trimmed.slice(0, eq).trim(), trimmed.slice(eq + 1).trim())
+  }
+  return jar
+}
+
+/** Cookie header from env or config/dtek.cookies (browser DevTools → Network → Cookie). */
+async function loadBrowserCookieHeader() {
+  const fromEnv = String(process.env.DTEK_COOKIE || '').trim()
+  if (fromEnv) return { source: 'DTEK_COOKIE', header: fromEnv }
+  try {
+    const lines = (await readFile(COOKIE_FILE, 'utf8'))
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line && !line.startsWith('#'))
+    const header = lines.join('; ').trim()
+    if (header) return { source: path.relative(ROOT, COOKIE_FILE), header }
+  } catch {
+    // optional
+  }
+  return null
+}
 
 function dtekBlockedError(message) {
   const error = new Error(message)
@@ -417,7 +453,23 @@ class HttpSession {
   }
 
   async start() {
-    // no-op: cookies bootstrapped in openPage
+    const seeded = await loadBrowserCookieHeader()
+    if (!seeded) return
+    for (const [name, value] of parseCookieHeader(seeded.header)) {
+      this.jar.set(name, value)
+    }
+    this.syncCsrfFromJar()
+    console.log(
+      `http: seeded ${this.jar.size} cookie(s) from ${seeded.source}` +
+        (this.csrfRaw ? ' (CSRF ok)' : ' (no _csrf yet — bootstrap will set)'),
+    )
+  }
+
+  syncCsrfFromJar() {
+    const csrfCookie = [...this.jar.entries()].find(([name]) => name.startsWith('_csrf'))
+    if (!csrfCookie) return
+    const extracted = extractYiiCsrf(csrfCookie[1])
+    if (extracted) this.csrfRaw = extracted
   }
 
   absorbCookies(res) {
@@ -427,30 +479,44 @@ class HttpSession {
       if (eq === -1) continue
       this.jar.set(part.slice(0, eq).trim(), part.slice(eq + 1).trim())
     }
-    const csrfCookie = [...this.jar.entries()].find(([name]) => name.startsWith('_csrf'))
-    if (csrfCookie) {
-      const extracted = extractYiiCsrf(csrfCookie[1])
-      if (extracted) this.csrfRaw = extracted
-    }
+    this.syncCsrfFromJar()
   }
 
   cookieHeader() {
     return [...this.jar.entries()].map(([key, value]) => `${key}=${value}`).join('; ')
   }
 
+  /**
+   * HTML /ua/shutdowns often gets an Incapsula captcha in the browser.
+   * Soft-fail: never keep WAF cookies (they poison later AJAX). CSRF comes from AJAX.
+   */
   async warmup() {
-    const res = await fetch(PAGE, {
-      headers: {
-        'User-Agent': HTTP_UA,
-        Accept: 'text/html,application/xhtml+xml',
-        'Accept-Language': 'uk-UA,uk;q=0.9',
-      },
-      redirect: 'follow',
-      signal: AbortSignal.timeout(30000),
-    })
-    this.absorbCookies(res)
-    await res.arrayBuffer()
-    this.stats.requests += 1
+    try {
+      const res = await fetch(PAGE, {
+        headers: {
+          'User-Agent': HTTP_UA,
+          Accept: 'text/html,application/xhtml+xml',
+          'Accept-Language': 'uk-UA,uk;q=0.9',
+        },
+        redirect: 'follow',
+        signal: AbortSignal.timeout(30000),
+      })
+      const text = await res.text()
+      this.stats.requests += 1
+      if (res.status === 403 || looksLikeWafBody(text)) {
+        console.warn(
+          `http: HTML warmup got WAF/captcha (HTTP ${res.status}) — skip page cookies, try AJAX-only`,
+        )
+        return false
+      }
+      // Re-parse set-cookie from the same response via a headers-only absorb:
+      // we already consumed the body; cookies were on the response object.
+      this.absorbCookies(res)
+      return true
+    } catch (error) {
+      console.warn(`http: HTML warmup failed (${error.message}) — try AJAX-only`)
+      return false
+    }
   }
 
   async bootstrapCsrf() {

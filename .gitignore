@@ -1,5 +1,6 @@
 node_modules/
 data/
 config/serve.env
+config/dtek.cookies
 *.log
 .DS_Store

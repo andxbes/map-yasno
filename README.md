@@ -198,13 +198,14 @@ npm run dump:dtek -- --place=auly --redo   # перезібрати лише А�
 | `npm run dump:dtek` | дамп адрес з `config/places.json` (за замовч. лише pending) |
 | `npm run dump:status` | покриття place’ів у checkpoint |
 | `npm run dump:schedule` | лише розклад |
+| `npm run dump:cookies` | оновити `DTEK_COOKIE` у `serve.env`: спочатку Node fetch, якщо WAF — Playwright (локалка) |
 | `npm run dump:houses` | повторний обхід вулиць: оновити групи (+ export + `data/group-drift-*.csv`); карта окремо через `map:build` |
 | `npm run map:build` | OSM + join → `data/map.json` |
 | `npm run map:refresh` | розклад + `map:build` (адреси не чіпає) |
 | `npm run map` | сервер `web/` + `/city.json`; опитування розкладу **щогодини** (+ boot): `dump:schedule`, `map:build` лише якщо `today`/`updatedAt` змінились; `SCHEDULE_INTERVAL_MS` (default 1h); `SCHEDULE_CRON=0` вимикає |
 | `npm run dump:city` | окремий дослідницький дамп Yasno API (не основний пайплайн карти) |
 
-Сервер (`scripts/serve-map.mjs`) віддає `data/map.json` як `/city.json`, з fallback на старий `data/map-kamianske.json`. Поки процес живий — **щогодини** (і на старті) тягне `dump:schedule`; ДТЕК інколи міняє fact серед дня. `map:build` лише коли змінились `today`/`updatedAt` (запис `map.json` атомарний через `.part`). Якщо Imperva/WAF ріже хост (`Error 15` / CSRF) — dump **одразу зупиняється** і пише `data/schedule-fetch.json`; наступна спроба все одно не раніше ніж за годину. Окремого API «лише розклад» у ДТЕК немає — `fact` приїжджає в `getHomeNum`, тому `dump:schedule` робить **1–2** такі запити (перша вулиця з `dtekCities`), без обходу вулиць. Порожній fact без слотів не затирає попередній графік. У сайдбарі **«Графік на … · оновлено …»**. Вкладка раз на хвилину питає легкий `/schedule-meta.json` (`data/schedule-meta.json`) і `reload`, якщо на диску новіший графік.
+Сервер (`scripts/serve-map.mjs`) віддає `data/map.json` як `/city.json`, з fallback на старий `data/map-kamianske.json`. Поки процес живий — **щогодини** (і на старті) тягне `dump:schedule`; ДТЕК інколи міняє fact серед дня. `map:build` лише коли змінились `today`/`updatedAt` (запис `map.json` атомарний через `.part`). Якщо Imperva/WAF ріже **Node**, а браузер відкриває сайт нормально — це відбиток клієнта. `npm run dump:cookies` спочатку пробує Node; якщо Imperva — відкриє Chromium (`npm i -D playwright && npx playwright install chromium`, капчу вручну). Пише `DTEK_COOKIE` у `config/serve.env`. Або Cookie з DevTools вручну. Примусово браузер: `DTEK_COOKIES_BROWSER=1`. Запасний файл — `config/dtek.cookies`. Далі `npm run dump:schedule` / cron підхопить сам. На Termux Playwright не став. При жорсткому блоці dump **одразу зупиняється** → `data/schedule-fetch.json`, наступна спроба не раніше ніж за годину. Окремого API «лише розклад» у ДТЕК немає — `fact` приїжджає в `getHomeNum`, тому `dump:schedule` робить **1–2** такі запити (перша вулиця з `dtekCities`), без обходу вулиць. Порожній fact без слотів не затирає попередній графік. У сайдбарі **«Графік на … · оновлено …»**. Вкладка раз на хвилину питає легкий `/schedule-meta.json` (`data/schedule-meta.json`) і `reload`, якщо на диску новіший графік.
 
 **Публічний доступ / проброс порту.** Без налаштувань — лише localhost (`http://127.0.0.1:4173`). Порт і домен/IP можна задати через env **або** файл `config/serve.env` (приклад: `config/serve.env.example`; сам `serve.env` у `.gitignore`):
 
@@ -228,6 +229,7 @@ PORT=4173 PUBLIC_HOST=map.example.com npm run map
 | `MAX_CONNECTIONS` | `64` | ліміт одночасних з’єднань |
 | `RATE_LIMIT` | `90` | макс. запитів на IP за хвилину |
 | `CLOCK_OFFSET_MINUTES` | `0` | лише серверний «сьогодні» для cron (`kyivToday`); якщо Termux на **+2 год** → `-120`. UI «зараз» = годинник **браузера** |
+| `DTEK_COOKIE` | _(порожньо)_ | Cookie з браузера, якщо Node ловить Imperva 403; у лапках одним рядком |
 | `SCHEDULE_INTERVAL_MS` | `3600000` (1h) | інтервал poll розкладу (не частіше) |
 | `SCHEDULE_CRON` | _(увімкнено)_ | `0` — не опитувати розклад |
 

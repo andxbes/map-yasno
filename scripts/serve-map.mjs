@@ -18,41 +18,17 @@
  */
 
 import { spawn } from 'node:child_process'
-import { createReadStream, existsSync, readFileSync } from 'node:fs'
+import { createReadStream } from 'node:fs'
 import { access, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { pipeline } from 'node:stream/promises'
 import { createGzip } from 'node:zlib'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { loadEnvFile } from './load-env.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const SERVE_ENV_PATH = path.join(ROOT, 'config', 'serve.env')
-
-/** Load KEY=value from file into process.env when the key is not already set. */
-function loadEnvFile(filePath) {
-  if (!existsSync(filePath)) return false
-  const text = readFileSync(filePath, 'utf8')
-  for (const line of text.split(/\r?\n/)) {
-    const trimmed = line.trim()
-    if (!trimmed || trimmed.startsWith('#')) continue
-    const eq = trimmed.indexOf('=')
-    if (eq <= 0) continue
-    const key = trimmed.slice(0, eq).trim()
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue
-    if (process.env[key] !== undefined) continue
-    let value = trimmed.slice(eq + 1).trim()
-    if (
-      (value.startsWith('"') && value.endsWith('"')) ||
-      (value.startsWith("'") && value.endsWith("'"))
-    ) {
-      value = value.slice(1, -1)
-    }
-    process.env[key] = value
-  }
-  return true
-}
-
 const serveEnvLoaded = loadEnvFile(SERVE_ENV_PATH)
 
 const WEB = path.join(ROOT, 'web')
