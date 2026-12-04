@@ -1,0 +1,39 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Download group-drift CSV from Termux",
+      "type": "shell",
+      "command": "mkdir -p \"${workspaceFolder}/data\" && ssh -p ${input:termuxPort} ${input:termuxHost} 'proot-distro login ubuntu -- bash -lc \"ls -t ~/map-yasno/data/group-drift-*.csv | head -1 | xargs cat\"' > \"${workspaceFolder}/data/group-drift-latest.csv\" && ls -la \"${workspaceFolder}/data/group-drift-latest.csv\" && echo \"Saved → data/group-drift-latest.csv\"",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared"
+      }
+    },
+    {
+      "label": "List group-drift CSV on Termux",
+      "type": "shell",
+      "command": "ssh -p ${input:termuxPort} ${input:termuxHost} 'proot-distro login ubuntu -- bash -lc \"ls -lt ~/map-yasno/data/group-drift-*.csv\"'",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared"
+      }
+    }
+  ],
+  "inputs": [
+    {
+      "id": "termuxHost",
+      "type": "promptString",
+      "description": "Termux SSH host",
+      "default": "192.168.1.61"
+    },
+    {
+      "id": "termuxPort",
+      "type": "promptString",
+      "description": "Termux SSH port",
+      "default": "8022"
+    }
+  ]
+}

@@ -87,3 +87,7 @@ proot-distro login ubuntu -- bash -c "
 
 ### У завантаження 
 `ssh -p 8022 192.168.1.61 'proot-distro login ubuntu -- bash -lc "ls -t ~/map-yasno/data/group-drift-*.csv | head -1 | xargs cat"' > ~/Downloads/group-drift.csv`
+
+### VS Code / Cursor
+**Terminal → Run Task…** → `Download group-drift CSV from Termux` → файл у репо: `data/group-drift-latest.csv`.  
+Також є `List group-drift CSV on Termux`. Host/port спитає (дефолт `192.168.1.61` / `8022`).
