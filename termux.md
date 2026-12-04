@@ -80,7 +80,10 @@ proot-distro login ubuntu -- bash -c "
 
 ## Завантажити лог зі зміною групп 
 ### список
-ssh -p 8022 192.168.1.61 'proot-distro login ubuntu -- bash -lc "ls -lt ~/map-yasno/data/group-drift-*.csv"'
+`ssh -p 8022 192.168.1.61 'proot-distro login ubuntu -- bash -lc "ls -lt ~/map-yasno/data/group-drift-*.csv"'`
 
 ### скачати останній
-ssh -p 8022 192.168.1.61 'proot-distro login ubuntu -- bash -lc "ls -t ~/map-yasno/data/group-drift-*.csv | head -1 | xargs cat"' > group-drift.csv
+`ssh -p 8022 192.168.1.61 'proot-distro login ubuntu -- bash -lc "ls -t ~/map-yasno/data/group-drift-*.csv | head -1 | xargs cat"' > group-drift.csv`
+
+### У завантаження 
+`ssh -p 8022 192.168.1.61 'proot-distro login ubuntu -- bash -lc "ls -t ~/map-yasno/data/group-drift-*.csv | head -1 | xargs cat"' > ~/Downloads/group-drift.csv`
