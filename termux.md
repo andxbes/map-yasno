@@ -74,3 +74,13 @@ proot-distro login ubuntu -- bash -c "
         npm run map;
 "
 ```
+
+
+
+
+## Завантажити лог зі зміною групп 
+### список
+ssh -p 8022 192.168.1.61 'proot-distro login ubuntu -- bash -lc "ls -lt ~/map-yasno/data/group-drift-*.csv"'
+
+### скачати останній
+ssh -p 8022 192.168.1.61 'proot-distro login ubuntu -- bash -lc "ls -t ~/map-yasno/data/group-drift-*.csv | head -1 | xargs cat"' > group-drift.csv
