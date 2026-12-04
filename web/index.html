@@ -57,7 +57,21 @@
         </div>
       </div>
       <div class="tools">
-        <input id="search" type="search" placeholder="Вулиця або дім" autocomplete="off" />
+        <div class="search-wrap">
+          <input
+            id="search"
+            type="search"
+            placeholder="Вулиця або дім"
+            autocomplete="off"
+            autocorrect="off"
+            spellcheck="false"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-controls="search-suggest"
+            aria-expanded="false"
+          />
+          <ul id="search-suggest" class="search-suggest" role="listbox" hidden></ul>
+        </div>
         <button type="button" id="show-all">Усі</button>
       </div>
       <ul id="groups"></ul>

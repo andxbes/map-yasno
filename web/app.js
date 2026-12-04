@@ -51,11 +51,13 @@ let activePlaceId =
 
 const groupById = new Map(city.groups.map((group) => [group.id, group]))
 const selected = new Set()
-let query = ''
 let filterOn = true
 let followNow = true
 let selectedMinute = 0
 let mapReady = false
+let searchActive = -1
+const searchInput = document.querySelector('#search')
+const searchSuggest = document.querySelector('#search-suggest')
 
 const streetFeatures = Array.isArray(city.streets) ? city.streets : []
 const baseSummary = `${city.matchedBuildings.toLocaleString('uk')} будинків` +
@@ -548,30 +550,171 @@ function selectedFilter() {
   return ['in', ['get', 'group'], ['literal', [...selected]]]
 }
 
-function layerFilter({ includeHouse = true } = {}) {
+function layerFilter() {
   const filters = ['all']
   const byGroup = selectedFilter()
   if (byGroup) filters.push(byGroup)
-  if (query) {
-    const parts = [['>=', ['index-of', query, ['downcase', ['get', 'street']]], 0]]
-    if (includeHouse) {
-      parts.push(['>=', ['index-of', query, ['downcase', ['to-string', ['get', 'house']]]], 0])
-    }
-    filters.push(['any', ...parts])
-  }
   if (filterOn) filters.push(...lightFilter())
   return filters.length > 1 ? filters : null
 }
 
 function applyFilter() {
-  const buildingFilter = layerFilter({ includeHouse: true })
-  const streetFilter = layerFilter({ includeHouse: false })
+  const next = layerFilter()
   if (map.getLayer('buildings')) {
-    map.setFilter('buildings', buildingFilter)
-    map.setFilter('buildings-line', buildingFilter)
+    map.setFilter('buildings', next)
+    map.setFilter('buildings-line', next)
   }
-  if (map.getLayer('streets')) map.setFilter('streets', streetFilter)
-  if (map.getLayer('streets-outline')) map.setFilter('streets-outline', streetFilter)
+  if (map.getLayer('streets')) map.setFilter('streets', next)
+  if (map.getLayer('streets-outline')) map.setFilter('streets-outline', next)
+}
+
+function geometryCentroid(geometry) {
+  if (!geometry) return null
+  let points = []
+  if (geometry.type === 'Polygon') points = geometry.coordinates?.[0] || []
+  else if (geometry.type === 'MultiPolygon') points = geometry.coordinates?.[0]?.[0] || []
+  else if (geometry.type === 'LineString') points = geometry.coordinates || []
+  else if (geometry.type === 'Point') return { lng: geometry.coordinates[0], lat: geometry.coordinates[1] }
+  if (!points.length) return null
+  let lng = 0
+  let lat = 0
+  for (const point of points) {
+    lng += point[0]
+    lat += point[1]
+  }
+  return { lng: lng / points.length, lat: lat / points.length }
+}
+
+/** Unique building addresses for autocomplete (one row per place/street/house). */
+const addressIndex = (() => {
+  const seen = new Set()
+  const rows = []
+  for (const feature of city.features || []) {
+    const props = feature.properties || {}
+    const street = String(props.street || '').trim()
+    const house = String(props.house || '').trim()
+    if (!street || !house) continue
+    const placeId = props.placeId || ''
+    const key = `${placeId}\n${street.toLowerCase()}\n${house.toLowerCase()}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    const center = geometryCentroid(feature.geometry)
+    if (!center) continue
+    rows.push({
+      placeId,
+      street,
+      house,
+      streetNorm: street.toLowerCase(),
+      houseNorm: house.toLowerCase(),
+      label: `${street}, ${house}`,
+      placeLabel: placeById.get(placeId)?.label || props.city || '',
+      lng: center.lng,
+      lat: center.lat,
+      feature,
+    })
+  }
+  rows.sort((a, b) => a.street.localeCompare(b.street, 'uk') || a.house.localeCompare(b.house, 'uk'))
+  return rows
+})()
+
+function parseAddressQuery(raw) {
+  const q = String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+  if (!q) return { street: '', house: '' }
+  const matched = q.match(/^(.*?)[,]\s*(\S+)$/) || q.match(/^(.*\D)\s+(\d\S*)$/)
+  if (matched) {
+    return { street: matched[1].trim(), house: matched[2].trim() }
+  }
+  return { street: q, house: '' }
+}
+
+function suggestAddresses(raw, limit = 8) {
+  const { street, house } = parseAddressQuery(raw)
+  if (street.length < 2) return []
+  const scored = []
+  for (const row of addressIndex) {
+    if (row.placeId && row.placeId !== activePlaceId) continue
+    if (!row.streetNorm.includes(street)) continue
+    if (house && !row.houseNorm.includes(house)) continue
+    let score = 0
+    if (row.streetNorm.startsWith(street)) score += 20
+    else if (row.streetNorm.includes(` ${street}`)) score += 12
+    else score += 4
+    if (house) {
+      if (row.houseNorm === house) score += 30
+      else if (row.houseNorm.startsWith(house)) score += 18
+      else score += 6
+    }
+    scored.push({ row, score })
+  }
+  scored.sort(
+    (a, b) =>
+      b.score - a.score ||
+      a.row.street.localeCompare(b.row.street, 'uk') ||
+      a.row.house.localeCompare(b.row.house, 'uk'),
+  )
+  return scored.slice(0, limit).map((item) => item.row)
+}
+
+function hideSearchSuggest() {
+  searchActive = -1
+  searchSuggest.hidden = true
+  searchSuggest.innerHTML = ''
+  searchInput.setAttribute('aria-expanded', 'false')
+}
+
+function renderSearchSuggest(rows) {
+  if (!rows.length) {
+    hideSearchSuggest()
+    return
+  }
+  searchActive = -1
+  searchSuggest.hidden = false
+  searchInput.setAttribute('aria-expanded', 'true')
+  searchSuggest.innerHTML = rows
+    .map((row, index) => {
+      const sub = row.placeLabel ? `<span class="suggest-sub">${row.placeLabel}</span>` : ''
+      return `<li role="option" id="search-opt-${index}">
+        <button type="button" data-suggest="${index}" aria-selected="false">
+          <span class="suggest-main">${row.label}</span>
+          ${sub}
+        </button>
+      </li>`
+    })
+    .join('')
+}
+
+function markSearchActive(rows) {
+  const buttons = [...searchSuggest.querySelectorAll('[data-suggest]')]
+  for (const [index, button] of buttons.entries()) {
+    button.setAttribute('aria-selected', index === searchActive ? 'true' : 'false')
+  }
+  if (searchActive >= 0) {
+    buttons[searchActive]?.scrollIntoView({ block: 'nearest' })
+    searchInput.setAttribute('aria-activedescendant', `search-opt-${searchActive}`)
+  } else {
+    searchInput.removeAttribute('aria-activedescendant')
+  }
+}
+
+function focusAddress(row) {
+  if (!row || !mapReady) return
+  hideSearchSuggest()
+  searchInput.value = row.label
+  if (row.placeId && row.placeId !== activePlaceId) {
+    focusPlace(row.placeId, { animate: false, persist: true })
+  }
+  const bounds = new maplibregl.LngLatBounds()
+  extendBounds(bounds, row.feature.geometry)
+  if (!bounds.isEmpty()) {
+    map.fitBounds(bounds, { padding: 64, maxZoom: 18, duration: 800 })
+  } else {
+    map.flyTo({ center: [row.lng, row.lat], zoom: 18, essential: true })
+  }
+  showFeaturePopup(row.feature, [row.lng, row.lat])
+  setPanelOpen(false)
 }
 
 function featuresForSelected({ placeId = null } = {}) {
@@ -793,17 +936,64 @@ lightGroups.addEventListener('click', (event) => {
 
 document.querySelector('#show-all').addEventListener('click', () => {
   selected.clear()
-  query = ''
   filterOn = true
   horizonOn.checked = true
-  document.querySelector('#search').value = ''
+  searchInput.value = ''
+  hideSearchSuggest()
   jumpToNow()
   setPanelOpen(false)
 })
 
-document.querySelector('#search').addEventListener('input', (event) => {
-  query = event.target.value.trim().toLowerCase()
-  applyFilter()
+searchInput.addEventListener('input', () => {
+  const rows = suggestAddresses(searchInput.value)
+  renderSearchSuggest(rows)
+})
+
+searchSuggest.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-suggest]')
+  if (!button) return
+  const rows = suggestAddresses(searchInput.value)
+  focusAddress(rows[Number(button.dataset.suggest)])
+})
+
+searchInput.addEventListener('keydown', (event) => {
+  const rows = searchSuggest.hidden ? [] : suggestAddresses(searchInput.value)
+  if (event.key === 'ArrowDown') {
+    if (!rows.length) return
+    event.preventDefault()
+    if (searchSuggest.hidden) renderSearchSuggest(rows)
+    searchActive = Math.min(rows.length - 1, searchActive + 1)
+    markSearchActive(rows)
+    return
+  }
+  if (event.key === 'ArrowUp') {
+    if (!rows.length) return
+    event.preventDefault()
+    searchActive = Math.max(-1, searchActive - 1)
+    markSearchActive(rows)
+    return
+  }
+  if (event.key === 'Enter') {
+    if (!rows.length) {
+      const fallback = suggestAddresses(searchInput.value)
+      if (fallback[0]) {
+        event.preventDefault()
+        focusAddress(fallback[0])
+      }
+      return
+    }
+    event.preventDefault()
+    focusAddress(rows[searchActive >= 0 ? searchActive : 0])
+    return
+  }
+  if (event.key === 'Escape') {
+    hideSearchSuggest()
+  }
+})
+
+document.addEventListener('click', (event) => {
+  if (event.target.closest('.search-wrap')) return
+  hideSearchSuggest()
 })
 
 panelOpen.addEventListener('click', () => setPanelOpen(true))
