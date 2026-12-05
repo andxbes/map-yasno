@@ -38,6 +38,18 @@
       }
     },
     {
+      "id": "krynychky",
+      "label": "Кринички",
+      "enabled": true,
+      "center": [34.459, 48.37],
+      "zoom": 14,
+      "dtekCities": ["смт Кринички", "с-ще Кринички"],
+      "osm": {
+        "areaId": 3619607440,
+        "file": "data/osm-krynychky.json"
+      }
+    },
+    {
       "id": "dnipro",
       "label": "Дніпро",
       "enabled": true,
