@@ -200,9 +200,10 @@ npm run dump:dtek -- --place=auly --redo   # перезібрати лише А�
 | `npm run dump:schedule` | лише розклад |
 | `npm run dump:cookies` | оновити `DTEK_COOKIE` у `serve.env`: спочатку Node fetch, якщо WAF — Playwright (локалка) |
 | `npm run dump:houses` | повторний обхід вулиць: оновити групи (+ export + `data/group-drift-*.csv`); карта окремо через `map:build` |
-| `npm run map:build` | OSM + join → `data/map.json` |
+| `npm run map:build` | OSM + join → `data/map.json` (маніфест) + `data/places/{id}.json` |
 | `npm run map:refresh` | розклад + `map:build` (адреси не чіпає) |
 | `npm run map` | сервер `web/` + `/city.json`; опитування розкладу **щогодини** (+ boot): `dump:schedule`, `map:build` лише якщо `today`/`updatedAt` змінились; `SCHEDULE_INTERVAL_MS` (default 1h); `SCHEDULE_CRON=0` вимикає |
+| `npm run clean:data` | прибрати сміття в `data/`: `group-drift-*.csv`, `map-kamianske.json`, `*.part`; `--dry-run`; `--empty-osm` — порожні OSM-stubs |
 | `npm run dump:city` | окремий дослідницький дамп Yasno API (не основний пайплайн карти) |
 
 Сервер (`scripts/serve-map.mjs`) віддає `data/map.json` як `/city.json`, з fallback на старий `data/map-kamianske.json`. Поки процес живий — **щогодини** (і на старті) тягне `dump:schedule`; ДТЕК інколи міняє fact серед дня. `map:build` лише коли змінились `today`/`updatedAt` (запис `map.json` атомарний через `.part`). Якщо Imperva/WAF ріже **Node**, а браузер відкриває сайт нормально — це відбиток клієнта. `npm run dump:cookies` спочатку пробує Node; якщо Imperva — відкриє Chromium (`npm i -D playwright && npx playwright install chromium`, капчу вручну). Пише `DTEK_COOKIE` у `config/serve.env`. Або Cookie з DevTools вручну. Примусово браузер: `DTEK_COOKIES_BROWSER=1`. Запасний файл — `config/dtek.cookies`. Далі `npm run dump:schedule` / cron підхопить сам. На Termux Playwright не став. При жорсткому блоці dump **одразу зупиняється** → `data/schedule-fetch.json`, наступна спроба не раніше ніж за годину. Окремого API «лише розклад» у ДТЕК немає — `fact` приїжджає в `getHomeNum`, тому `dump:schedule` робить **1–2** такі запити (перша вулиця з `dtekCities`), без обходу вулиць. Порожній fact без слотів не затирає попередній графік. У сайдбарі **«Графік на … · оновлено …»**. Вкладка раз на хвилину питає легкий `/schedule-meta.json` (`data/schedule-meta.json`) і `reload`, якщо на диску новіший графік.
@@ -252,7 +253,7 @@ Shell-env має пріоритет над значеннями з `config/serve
         ↓ export
   dtek-dnem.json
         ↓ build-map (join окремо по place)
-  map.json  →  MapLibre UI (селект центру, групи, горизонт)
+  map.json (маніфест) + places/{id}.json  →  MapLibre (viewport load сусідів)
 ```
 
 Файли:
@@ -263,13 +264,15 @@ Shell-env має пріоритет над значеннями з `config/serve
 | `data/dtek-dnem.json` | адреси + групи + розклад (усі зібрані НП разом) |
 | `data/group-drift-*.csv` | після `dump:houses`: місто, вулиця, будинок, групи було/стало |
 | `data/osm-{place}.json` | сирий Overpass по place |
-| `data/map.json` | GeoJSON для UI + `places` + `groups` |
+| `data/map.json` | маніфест UI: `places` (з `bbox`/`url`), `groups`, розклад; без важкої геометрії |
+| `data/places/{id}.json` | будинки + вулиці одного НП |
+| `data/places/index.json` | короткий індекс place’ів |
 
 ---
 
 ## UI карти
 
-- селект населеного пункту → `flyTo` центру; якщо НП автообрано з геолокації, карта летить на позицію користувача з трохи ближчим зумом; усі фічі лишаються на шарі;
+- селект населеного пункту → `flyTo` центру; геометрія підвантажується **по НП** (`/places/{id}.json`) для видимого bbox (+сусіди); на малому зумі — ліміт найближчих; кеш у вкладці;
 - у сайдбарі дата відображуваного графіка (`city.today`) і час оновлення з ДТЕК;
 - список груп `GPV…`, клік фільтрує будинки групи; сортування: (1) зі світлом зараз, якщо увімкнено «Де є світло», (2) кількість будинків у видимій області карти, (3) загальна кількість адрес ДТЕК; напівпрозорі: без світла (коли чекбокс увімкнено) і відсутні у видимій області; чіпи «зі світлом» лише коли чекбокс увімкнено;
 - «Де є світло» + повзунок часу (крок 10 хв на слайдері, TZ `Europe/Kyiv`); кнопки ± і ←/→ стрибають до **наступного вмикання/вимикання** (вибрані групи, інакше всі з фічами на карті); ховаються фічі з темним `group`; вибір групи фільтрує її копії; темні / поза екраном у списку тьмяніші, але лишаються окремими рядками;

@@ -976,6 +976,50 @@ function mergeOnMap(target, source) {
   }
 }
 
+/** [west, south, east, north] from feature geometries; null if empty. */
+function bboxFromFeatures(features) {
+  let west = Infinity
+  let south = Infinity
+  let east = -Infinity
+  let north = -Infinity
+  let hit = false
+  const eat = (point) => {
+    if (!Array.isArray(point) || point.length < 2) return
+    const lng = Number(point[0])
+    const lat = Number(point[1])
+    if (!Number.isFinite(lng) || !Number.isFinite(lat)) return
+    hit = true
+    if (lng < west) west = lng
+    if (lng > east) east = lng
+    if (lat < south) south = lat
+    if (lat > north) north = lat
+  }
+  const walk = (coords) => {
+    if (!Array.isArray(coords) || !coords.length) return
+    if (typeof coords[0] === 'number') eat(coords)
+    else for (const item of coords) walk(item)
+  }
+  for (const feature of features || []) walk(feature?.geometry?.coordinates)
+  if (!hit) return null
+  // Small pad so edges stay visible when panning.
+  const padLng = Math.max(0.002, (east - west) * 0.02)
+  const padLat = Math.max(0.002, (north - south) * 0.02)
+  return [west - padLng, south - padLat, east + padLng, north + padLat]
+}
+
+function bboxAroundCenter(center, zoom = 12) {
+  const [lng, lat] = Array.isArray(center) ? center : [34.61, 48.52]
+  const span = Math.max(0.02, 0.35 / Math.max(1, Number(zoom) || 12))
+  return [lng - span, lat - span, lng + span, lat + span]
+}
+
+async function writeJsonAtomic(filePathAbs, value) {
+  await mkdir(path.dirname(filePathAbs), { recursive: true })
+  const partial = `${filePathAbs}.part`
+  await writeFile(partial, JSON.stringify(value))
+  await rename(partial, filePathAbs)
+}
+
 async function main() {
   const dumpPath = path.resolve(ROOT, arg('dump', 'data/dtek-dnem.json'))
   const outPath = path.resolve(ROOT, arg('out', 'data/map.json'))
@@ -1005,7 +1049,10 @@ async function main() {
   let matchedAddresses = 0
   let matchedStreets = 0
   const placeMeta = []
+  /** @type {{ id: string, features: unknown[], streets: unknown[] }[]} */
+  const placeChunks = []
   let dtekHouses = 0
+  const placesOutDir = path.join(path.dirname(outPath), 'places')
 
   /** @type {Map<string, { elements?: unknown[] }>} */
   const streetsOsmByPlaceId = new Map()
@@ -1050,17 +1097,28 @@ async function main() {
     mergeOnMap(onMap, buildings.onMap)
     mergeOnMap(onMap, streets.onMap)
 
+    const bbox =
+      bboxFromFeatures([...buildings.features, ...streets.features]) ||
+      bboxAroundCenter(place.center, place.zoom)
+
     placeMeta.push({
       id: place.id,
       label: place.label,
       center: place.center,
       zoom: place.zoom,
+      bbox,
+      url: `/places/${place.id}.json`,
       dtekHouses: addresses.length,
       matchedBuildings: buildings.matchedAddresses,
       matchedStreets: streets.matchedStreets,
       streetSegments: streets.features.length,
       buildingFeatures: buildings.features.length,
       streetSplits: streets.splitSegments || 0,
+    })
+    placeChunks.push({
+      id: place.id,
+      features: buildings.features,
+      streets: streets.features,
     })
     console.log(
       `place ${place.id}: dtek=${addresses.length} buildings=${buildings.matchedAddresses}/${buildings.osmWithAddress} feats=${buildings.features.length} streets=${streets.matchedStreets} segs=${streets.features.length}/${streets.osmNamed} splits=${streets.splitSegments || 0}`,
@@ -1102,10 +1160,31 @@ async function main() {
   })
 
   const defaultPlace = placeMeta.find((place) => place.id === 'kamianske') || placeMeta[0]
+
+  await mkdir(placesOutDir, { recursive: true })
+  for (const chunk of placeChunks) {
+    const placePath = path.join(placesOutDir, `${chunk.id}.json`)
+    await writeJsonAtomic(placePath, {
+      id: chunk.id,
+      type: 'FeatureCollection',
+      features: chunk.features,
+      streets: chunk.streets,
+    })
+    console.log(
+      `wrote ${path.relative(ROOT, placePath)} buildings=${chunk.features.length} streets=${chunk.streets.length}`,
+    )
+  }
+  await writeJsonAtomic(path.join(placesOutDir, 'index.json'), {
+    places: placeMeta,
+    defaultPlaceId: defaultPlace?.id || null,
+  })
+
+  // Manifest for UI: schedule + groups + place index. Geometry lives in /places/{id}.json
   const payload = {
     city: defaultPlace?.label || placeMeta.map((place) => place.label).join(', '),
     defaultPlaceId: defaultPlace?.id || null,
     places: placeMeta,
+    splitPlaces: true,
     today,
     updatedAt: schedule.updatedAt || dump.meta?.scheduleUpdatedAt || null,
     legend: dump.legend || {},
@@ -1120,25 +1199,20 @@ async function main() {
     buildingFeatures: buildingFeatures.length,
     groups,
     type: 'FeatureCollection',
-    features: buildingFeatures,
-    streets: streetFeatures,
+    features: [],
+    streets: [],
   }
 
-  await mkdir(path.dirname(outPath), { recursive: true })
-  const partial = `${outPath}.part`
-  await writeFile(partial, JSON.stringify(payload))
-  await rename(partial, outPath)
+  await writeJsonAtomic(outPath, payload)
 
   const metaPath = path.join(path.dirname(outPath), 'schedule-meta.json')
-  const metaPartial = `${metaPath}.part`
-  await writeFile(
-    metaPartial,
-    `${JSON.stringify({ today: payload.today || null, updatedAt: payload.updatedAt || null })}\n`,
-  )
-  await rename(metaPartial, metaPath)
+  await writeJsonAtomic(metaPath, {
+    today: payload.today || null,
+    updatedAt: payload.updatedAt || null,
+  })
 
   console.log(
-    `wrote ${outPath} places=${placeMeta.length} buildings=${buildingFeatures.length} streetSegs=${streetFeatures.length} matchedStreets=${matchedStreets} dtek=${dtekHouses}`,
+    `wrote ${outPath} (manifest) + ${placeChunks.length} place files; buildings=${buildingFeatures.length} streetSegs=${streetFeatures.length} matchedStreets=${matchedStreets} dtek=${dtekHouses}`,
   )
 }
 

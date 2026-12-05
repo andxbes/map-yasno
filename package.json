@@ -11,7 +11,8 @@
     "dump:cookies": "node scripts/dump-cookies.mjs",
     "map:build": "node scripts/build-map.mjs",
     "map:refresh": "npm run dump:schedule && npm run map:build",
-    "map": "node scripts/serve-map.mjs"
+    "map": "node scripts/serve-map.mjs",
+    "clean:data": "node scripts/clean-data.mjs"
   },
   "engines": {
     "node": ">=22"

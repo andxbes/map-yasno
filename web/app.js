@@ -59,7 +59,19 @@ let searchActive = -1
 const searchInput = document.querySelector('#search')
 const searchSuggest = document.querySelector('#search-suggest')
 
-const streetFeatures = Array.isArray(city.streets) ? city.streets : []
+/** Per-place geometry cache; map sources show currently visible places. */
+const splitPlaces =
+  Boolean(city.splitPlaces) || places.some((place) => Array.isArray(place.bbox) && place.bbox.length === 4)
+/** @type {Map<string, { features: object[], streets: object[] }>} */
+const placeCache = new Map()
+/** @type {Map<string, Promise<void>>} */
+const placeLoading = new Map()
+let streetFeatures = Array.isArray(city.streets) ? city.streets : []
+let addressIndex = []
+let mapIndex = []
+let visiblePlaceIds = new Set()
+let placesSyncTimer = 0
+
 const baseSummary = `${city.matchedBuildings.toLocaleString('uk')} будинків` +
   (city.matchedStreets
     ? ` · ${city.matchedStreets.toLocaleString('uk')} вулиць`
@@ -108,9 +120,168 @@ function centroidIndex(features) {
     return [{ id, lng: lng / n, lat: lat / n }]
   })
 }
-const mapIndex = [...centroidIndex(city.features), ...centroidIndex(streetFeatures)]
+
+function rebuildAddressIndex(features) {
+  const seen = new Set()
+  const rows = []
+  for (const feature of features || []) {
+    const props = feature.properties || {}
+    const street = String(props.street || '').trim()
+    const house = String(props.house || '').trim()
+    if (!street || !house) continue
+    const placeId = props.placeId || ''
+    const key = `${placeId}\n${street.toLowerCase()}\n${house.toLowerCase()}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    const center = geometryCentroid(feature.geometry)
+    if (!center) continue
+    rows.push({
+      placeId,
+      street,
+      house,
+      streetNorm: street.toLowerCase(),
+      houseNorm: house.toLowerCase(),
+      label: `${street}, ${house}`,
+      placeLabel: placeById.get(placeId)?.label || props.city || '',
+      lng: center.lng,
+      lat: center.lat,
+      feature,
+    })
+  }
+  rows.sort((a, b) => a.street.localeCompare(b.street, 'uk') || a.house.localeCompare(b.house, 'uk'))
+  addressIndex = rows
+}
+
+function publishVisiblePlaces() {
+  const buildings = []
+  const streets = []
+  for (const id of visiblePlaceIds) {
+    const pack = placeCache.get(id)
+    if (!pack) continue
+    buildings.push(...pack.features)
+    streets.push(...pack.streets)
+  }
+  city.features = buildings
+  streetFeatures = streets
+  mapIndex = [...centroidIndex(buildings), ...centroidIndex(streets)]
+  rebuildAddressIndex(buildings)
+  if (mapReady && map.getSource('buildings')) {
+    map.getSource('buildings').setData({ type: 'FeatureCollection', features: buildings })
+    map.getSource('streets').setData({ type: 'FeatureCollection', features: streets })
+    applyFilter()
+    refreshViewportCounts()
+    renderList()
+    renderLightGroups()
+  }
+}
+
+function bboxOverlaps(a, b) {
+  return a[0] <= b[2] && a[2] >= b[0] && a[1] <= b[3] && a[3] >= b[1]
+}
+
+function placeDistance2(place, lng, lat) {
+  const center = place.center || [lng, lat]
+  const dx = center[0] - lng
+  const dy = center[1] - lat
+  return dx * dx + dy * dy
+}
+
+function placesInView() {
+  if (!splitPlaces) return ['__mono__']
+  if (!mapReady) return activePlaceId ? [activePlaceId] : places.slice(0, 1).map((p) => p.id)
+
+  const bounds = map.getBounds()
+  const west = bounds.getWest()
+  const south = bounds.getSouth()
+  const east = bounds.getEast()
+  const north = bounds.getNorth()
+  const padX = Math.max(0.01, (east - west) * 0.15)
+  const padY = Math.max(0.01, (north - south) * 0.15)
+  const view = [west - padX, south - padY, east + padX, north + padY]
+  const zoom = map.getZoom()
+  const center = map.getCenter()
+
+  let ids = places
+    .filter((place) => Array.isArray(place.bbox) && bboxOverlaps(place.bbox, view))
+    .map((place) => place.id)
+
+  if (activePlaceId && !ids.includes(activePlaceId)) ids.push(activePlaceId)
+
+  // Far zoom: keep closest N to avoid loading the whole oblast.
+  const limit = zoom < 9 ? 4 : zoom < 11 ? 8 : 20
+  if (ids.length > limit) {
+    ids = [...ids]
+      .map((id) => ({ id, d: placeDistance2(placeById.get(id) || {}, center.lng, center.lat) }))
+      .sort((a, b) => a.d - b.d)
+      .slice(0, limit)
+      .map((row) => row.id)
+    if (activePlaceId && !ids.includes(activePlaceId)) {
+      ids = [activePlaceId, ...ids.filter((id) => id !== activePlaceId)].slice(0, limit)
+    }
+  }
+  return ids
+}
+
+async function loadPlaceChunk(id) {
+  if (placeCache.has(id)) return
+  if (placeLoading.has(id)) return placeLoading.get(id)
+  const job = (async () => {
+    const url = placeById.get(id)?.url || `/places/${id}.json`
+    const res = await fetch(url, { cache: 'no-cache' })
+    if (!res.ok) throw new Error(`place ${id} HTTP ${res.status}`)
+    const data = await res.json()
+    placeCache.set(id, {
+      features: Array.isArray(data.features) ? data.features : [],
+      streets: Array.isArray(data.streets) ? data.streets : [],
+    })
+  })().finally(() => {
+    placeLoading.delete(id)
+  })
+  placeLoading.set(id, job)
+  return job
+}
+
+async function syncVisiblePlaces() {
+  if (!splitPlaces) {
+    visiblePlaceIds = new Set(['__mono__'])
+    publishVisiblePlaces()
+    return
+  }
+  const ids = placesInView()
+  visiblePlaceIds = new Set(ids)
+  await Promise.all(
+    ids.map((id) =>
+      loadPlaceChunk(id).catch((error) => {
+        console.warn(error.message || error)
+      }),
+    ),
+  )
+  // Keep visible set in case a newer sync started.
+  visiblePlaceIds = new Set(placesInView().filter((id) => placeCache.has(id)))
+  if (activePlaceId && placeCache.has(activePlaceId)) visiblePlaceIds.add(activePlaceId)
+  publishVisiblePlaces()
+}
+
+function schedulePlacesSync() {
+  if (placesSyncTimer) clearTimeout(placesSyncTimer)
+  placesSyncTimer = setTimeout(() => {
+    placesSyncTimer = 0
+    void syncVisiblePlaces()
+  }, 220)
+}
+
 let viewportCounts = new Map(city.groups.map((group) => [group.id, 0]))
 let viewportSortTimer = 0
+
+// Legacy monolithic map.json fallback.
+if (!splitPlaces) {
+  placeCache.set('__mono__', {
+    features: Array.isArray(city.features) ? city.features : [],
+    streets: Array.isArray(city.streets) ? city.streets : [],
+  })
+  visiblePlaceIds = new Set(['__mono__'])
+  publishVisiblePlaces()
+}
 
 function fillPlaceSelects() {
   const html = places
@@ -141,6 +312,7 @@ function focusPlace(placeId, { animate = true, persist = true } = {}) {
   const zoom = place.zoom ?? 12
   if (animate) map.flyTo({ center, zoom, essential: true })
   else map.jumpTo({ center, zoom })
+  schedulePlacesSync()
 }
 
 function focusDetectedPlace(placeId, userCenter, { animate = true, persist = true } = {}) {
@@ -158,6 +330,7 @@ function focusDetectedPlace(placeId, userCenter, { animate = true, persist = tru
   const zoom = Math.min((place.zoom ?? 12) + 1, 15)
   if (animate) map.flyTo({ center, zoom, essential: true })
   else map.jumpTo({ center, zoom })
+  schedulePlacesSync()
 }
 
 function haversineKm(a, b) {
@@ -585,38 +758,6 @@ function geometryCentroid(geometry) {
   return { lng: lng / points.length, lat: lat / points.length }
 }
 
-/** Unique building addresses for autocomplete (one row per place/street/house). */
-const addressIndex = (() => {
-  const seen = new Set()
-  const rows = []
-  for (const feature of city.features || []) {
-    const props = feature.properties || {}
-    const street = String(props.street || '').trim()
-    const house = String(props.house || '').trim()
-    if (!street || !house) continue
-    const placeId = props.placeId || ''
-    const key = `${placeId}\n${street.toLowerCase()}\n${house.toLowerCase()}`
-    if (seen.has(key)) continue
-    seen.add(key)
-    const center = geometryCentroid(feature.geometry)
-    if (!center) continue
-    rows.push({
-      placeId,
-      street,
-      house,
-      streetNorm: street.toLowerCase(),
-      houseNorm: house.toLowerCase(),
-      label: `${street}, ${house}`,
-      placeLabel: placeById.get(placeId)?.label || props.city || '',
-      lng: center.lng,
-      lat: center.lat,
-      feature,
-    })
-  }
-  rows.sort((a, b) => a.street.localeCompare(b.street, 'uk') || a.house.localeCompare(b.house, 'uk'))
-  return rows
-})()
-
 function parseAddressQuery(raw) {
   const q = String(raw || '')
     .trim()
@@ -699,12 +840,21 @@ function markSearchActive(rows) {
   }
 }
 
-function focusAddress(row) {
+async function focusAddress(row) {
   if (!row || !mapReady) return
   hideSearchSuggest()
   searchInput.value = row.label
   if (row.placeId && row.placeId !== activePlaceId) {
     focusPlace(row.placeId, { animate: false, persist: true })
+  }
+  if (splitPlaces && row.placeId) {
+    try {
+      await loadPlaceChunk(row.placeId)
+      visiblePlaceIds.add(row.placeId)
+      publishVisiblePlaces()
+    } catch (error) {
+      console.warn(error.message || error)
+    }
   }
   const bounds = new maplibregl.LngLatBounds()
   extendBounds(bounds, row.feature.geometry)
@@ -836,7 +986,7 @@ map.on('style.load', () => {
 
   map.addSource('buildings', {
     type: 'geojson',
-    data: { type: 'FeatureCollection', features: city.features },
+    data: { type: 'FeatureCollection', features: city.features || [] },
   })
   map.addLayer({
     id: 'buildings',
@@ -859,13 +1009,21 @@ map.on('style.load', () => {
   })
   focusPlace(activePlaceId, { animate: false, persist: Boolean(storedPlaceId) })
   maybeDetectPlace()
-  applyFilter()
-  refreshViewportCounts()
-  renderList()
-  renderLightGroups()
+  void syncVisiblePlaces().then(() => {
+    applyFilter()
+    refreshViewportCounts()
+    renderList()
+    renderLightGroups()
+  })
 
-  map.on('moveend', scheduleViewportSort)
-  map.on('zoomend', scheduleViewportSort)
+  map.on('moveend', () => {
+    scheduleViewportSort()
+    schedulePlacesSync()
+  })
+  map.on('zoomend', () => {
+    scheduleViewportSort()
+    schedulePlacesSync()
+  })
 
   const hitLayers = ['buildings', 'streets']
   map.on('click', (event) => {

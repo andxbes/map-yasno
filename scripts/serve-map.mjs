@@ -32,6 +32,7 @@ const SERVE_ENV_PATH = path.join(ROOT, 'config', 'serve.env')
 const serveEnvLoaded = loadEnvFile(SERVE_ENV_PATH)
 
 const WEB = path.join(ROOT, 'web')
+const PLACES_DIR = path.join(ROOT, 'data', 'places')
 const MAP_CANDIDATES = [
   path.join(ROOT, 'data', 'map.json'),
   path.join(ROOT, 'data', 'map-kamianske.json'),
@@ -118,13 +119,28 @@ async function resolveCityFile() {
   return MAP_CANDIDATES[0]
 }
 
-function underWebRoot(full) {
-  const rel = path.relative(WEB, full)
+function underDir(root, full) {
+  const rel = path.relative(root, full)
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))
+}
+
+function underWebRoot(full) {
+  return underDir(WEB, full)
+}
+
+/** /places/{id}.json from data/places (viewport chunks). */
+function placesFilePath(urlPath) {
+  const match = String(urlPath || '').match(/^\/places\/([a-z0-9-]+)\.json$/i)
+  if (!match) return null
+  const full = path.resolve(PLACES_DIR, `${match[1].toLowerCase()}.json`)
+  if (!underDir(PLACES_DIR, full)) return null
+  return full
 }
 
 function filePath(urlPath, cityFile) {
   if (urlPath === '/city.json') return cityFile
+  const placeFile = placesFilePath(urlPath)
+  if (placeFile) return placeFile
   const rel = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '')
   if (rel.includes('\0') || path.isAbsolute(rel)) return null
   const full = path.resolve(WEB, rel)
