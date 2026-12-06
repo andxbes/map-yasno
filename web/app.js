@@ -271,6 +271,8 @@ function schedulePlacesSync() {
 }
 
 let viewportCounts = new Map(city.groups.map((group) => [group.id, 0]))
+/** Group ids whose light-interval accordion is open. Survives list re-renders. */
+const expandedGroups = new Set()
 let viewportSortTimer = 0
 
 // Legacy monolithic map.json fallback.
@@ -481,6 +483,38 @@ function lightHoursLabel(group) {
   return `${text} год світла`
 }
 
+/** Consecutive `yes` slots are already merged in the schedule payload. */
+function lightWindows(group) {
+  return (group.slots || []).filter((slot) => slot.status === 'yes' && slot.end > slot.start)
+}
+
+function intervalText(slot) {
+  return `${clockLabel(slot.start)}–${clockLabel(slot.end)}`
+}
+
+function spanLabel(minutes) {
+  const hours = Math.floor(minutes / 60)
+  const mins = minutes % 60
+  if (hours && mins) return `${hours} год ${mins} хв`
+  if (hours) return `${hours} год`
+  return `${mins} хв`
+}
+
+function foldPreview(windows) {
+  const labels = windows.map(intervalText)
+  if (labels.length <= 2) return labels.join(' · ')
+  return `${labels[0]} · ${labels[1]} · +${labels.length - 2}`
+}
+
+function paintIntervals(group, minute) {
+  return lightWindows(group)
+    .map((slot) => {
+      const on = minute >= slot.start && minute < slot.end
+      return `<button type="button" class="interval${on ? ' now' : ''}" data-minute="${slot.start}" title="Показати на карті з ${intervalText(slot)}">${intervalText(slot)}<span>${spanLabel(slot.end - slot.start)}</span></button>`
+    })
+    .join('')
+}
+
 function refreshViewportCounts() {
   const next = new Map(city.groups.map((group) => [group.id, 0]))
   if (!mapReady) {
@@ -528,6 +562,7 @@ function scheduleViewportSort() {
 
 function renderList() {
   const minute = targetMinute()
+  const scroll = list.scrollTop
   list.innerHTML = sortedGroups()
     .map((group) => {
       const onMap = group.onMap || 0
@@ -538,18 +573,30 @@ function renderList() {
       const outOfView = inView === 0
       const off = dark || outOfView ? ' off' : ''
       const light = lightHoursLabel(group)
+      const windows = lightWindows(group)
+      const open = expandedGroups.has(group.id)
       const countTitle = `${inView.toLocaleString('uk')} у видимій області · ${onMap.toLocaleString('uk')} на карті · ${group.houses.toLocaleString('uk')} адрес ДТЕК · ${light}`
-      return `<li><button type="button" class="group${active}${empty}${off}" data-group="${group.id}" title="${countTitle}">
-        <span class="swatch" style="background:${group.color}"></span>
-        <span class="name">${groupLabel(group.id)}</span>
-        <span class="meta">
-          <span class="light">${light}</span>
-          <span class="count">${group.houses.toLocaleString('uk')}</span>
-        </span>
-        ${paintBar(group)}
-      </button></li>`
+      const fold = windows.length
+        ? `<details class="slots" data-fold="${group.id}"${open ? ' open' : ''}>
+            <summary title="Інтервали, коли є світло">${foldPreview(windows)}</summary>
+            <div class="intervals">${paintIntervals(group, minute)}</div>
+          </details>`
+        : `<p class="fold-static">Світла немає</p>`
+      return `<li class="group-card${active}${empty}${off}">
+        <button type="button" class="group${active}" data-group="${group.id}" title="${countTitle}">
+          <span class="swatch" style="background:${group.color}"></span>
+          <span class="name">${groupLabel(group.id)}</span>
+          <span class="meta">
+            <span class="light">${light}</span>
+            <span class="count">${group.houses.toLocaleString('uk')}</span>
+          </span>
+          ${paintBar(group)}
+        </button>
+        ${fold}
+      </li>`
     })
     .join('')
+  list.scrollTop = scroll
 }
 
 function renderLightGroups() {
@@ -1080,7 +1127,22 @@ document.addEventListener(
   true,
 )
 
+list.addEventListener('toggle', (event) => {
+  const details = event.target
+  if (!(details instanceof HTMLDetailsElement)) return
+  const id = details.dataset.fold
+  if (!id) return
+  if (details.open) expandedGroups.add(id)
+  else expandedGroups.delete(id)
+}, true)
+
 list.addEventListener('click', (event) => {
+  const jump = event.target.closest('[data-minute]')
+  if (jump) {
+    setSelectedMinute(Number(jump.dataset.minute), { follow: false })
+    return
+  }
+  if (event.target.closest('summary, .fold-static')) return
   const button = event.target.closest('[data-group]')
   if (!button) return
   toggleGroup(button.dataset.group)
