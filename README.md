@@ -169,6 +169,7 @@ npm run dump:dtek -- --place=auly --redo   # перезібрати лише А�
 
 Що вже зроблено для швидшого старту / покриття:
 
+- у `web/index.html` `preconnect` + `preload` на `maplibre-gl.js` і `modulepreload` на `/app.js`, щоб скрипти карти стартували разом із CSS, а не після розбору HTML;
 - сервер віддає `/city.json` з **gzip** (`Accept-Encoding`);
 - координати в збірці округлюються (менший JSON);
 - перший кадр без зайвих важких проходів по всіх фічах;
