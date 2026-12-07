@@ -71,6 +71,8 @@ let addressIndex = []
 let mapIndex = []
 let visiblePlaceIds = new Set()
 let placesSyncTimer = 0
+/** Drops stale syncVisiblePlaces results when zoom/pan fires again mid-fetch. */
+let placesSyncGen = 0
 
 const baseSummary = `${city.matchedBuildings.toLocaleString('uk')} будинків` +
   (city.matchedStreets
@@ -186,7 +188,8 @@ function placeDistance2(place, lng, lat) {
   return dx * dx + dy * dy
 }
 
-function placesInView() {
+/** All places whose bbox hits the padded viewport (+ active). No fetch limit. */
+function placesOverlappingView() {
   if (!splitPlaces) return ['__mono__']
   if (!mapReady) return activePlaceId ? [activePlaceId] : places.slice(0, 1).map((p) => p.id)
 
@@ -198,28 +201,35 @@ function placesInView() {
   const padX = Math.max(0.01, (east - west) * 0.15)
   const padY = Math.max(0.01, (north - south) * 0.15)
   const view = [west - padX, south - padY, east + padX, north + padY]
-  const zoom = map.getZoom()
-  const center = map.getCenter()
 
-  let ids = places
+  const ids = places
     .filter((place) => Array.isArray(place.bbox) && bboxOverlaps(place.bbox, view))
     .map((place) => place.id)
 
   if (activePlaceId && !ids.includes(activePlaceId)) ids.push(activePlaceId)
-
-  // Far zoom: keep closest N to avoid loading the whole oblast.
-  const limit = zoom < 9 ? 4 : zoom < 11 ? 8 : 20
-  if (ids.length > limit) {
-    ids = [...ids]
-      .map((id) => ({ id, d: placeDistance2(placeById.get(id) || {}, center.lng, center.lat) }))
-      .sort((a, b) => a.d - b.d)
-      .slice(0, limit)
-      .map((row) => row.id)
-    if (activePlaceId && !ids.includes(activePlaceId)) {
-      ids = [activePlaceId, ...ids.filter((id) => id !== activePlaceId)].slice(0, limit)
-    }
-  }
   return ids
+}
+
+/**
+ * Far zoom: only fetch closest N so we do not pull the whole oblast at once.
+ * Already-cached places that still overlap stay visible even past this limit.
+ */
+function placesToFetch() {
+  const ids = placesOverlappingView()
+  if (!mapReady || !splitPlaces) return ids
+  const zoom = map.getZoom()
+  const limit = zoom < 9 ? 4 : zoom < 11 ? 8 : 20
+  if (ids.length <= limit) return ids
+  const center = map.getCenter()
+  let next = [...ids]
+    .map((id) => ({ id, d: placeDistance2(placeById.get(id) || {}, center.lng, center.lat) }))
+    .sort((a, b) => a.d - b.d)
+    .slice(0, limit)
+    .map((row) => row.id)
+  if (activePlaceId && !next.includes(activePlaceId)) {
+    next = [activePlaceId, ...next.filter((id) => id !== activePlaceId)].slice(0, limit)
+  }
+  return next
 }
 
 async function loadPlaceChunk(id) {
@@ -247,18 +257,23 @@ async function syncVisiblePlaces() {
     publishVisiblePlaces()
     return
   }
-  const ids = placesInView()
-  visiblePlaceIds = new Set(ids)
+  const gen = ++placesSyncGen
+  const fetchIds = placesToFetch()
   await Promise.all(
-    ids.map((id) =>
+    fetchIds.map((id) =>
       loadPlaceChunk(id).catch((error) => {
         console.warn(error.message || error)
       }),
     ),
   )
-  // Keep visible set in case a newer sync started.
-  visiblePlaceIds = new Set(placesInView().filter((id) => placeCache.has(id)))
-  if (activePlaceId && placeCache.has(activePlaceId)) visiblePlaceIds.add(activePlaceId)
+  if (gen !== placesSyncGen) return
+  // Show every cached place still in view — do not unload neighbors when the
+  // far-zoom fetch cap shrinks (that made lit villages flicker on zoom).
+  const show = placesOverlappingView().filter((id) => placeCache.has(id))
+  if (activePlaceId && placeCache.has(activePlaceId) && !show.includes(activePlaceId)) {
+    show.push(activePlaceId)
+  }
+  visiblePlaceIds = new Set(show)
   publishVisiblePlaces()
 }
 
