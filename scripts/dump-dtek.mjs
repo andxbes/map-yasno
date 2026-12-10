@@ -496,23 +496,27 @@ class HttpSession {
   }
 
   /**
-   * HTML /ua/shutdowns often gets an Incapsula captcha in the browser.
-   * Soft-fail: never keep WAF cookies (they poison later AJAX). CSRF comes from AJAX.
+   * HTML /ua/shutdowns often gets an Incapsula captcha without a browser session.
+   * Soft-fail: never absorb WAF Set-Cookie. Send seeded DTEK_COOKIE when present
+   * (same jar as street-outages / dump:cookies). CSRF still comes from AJAX.
    */
   async warmup() {
     try {
+      const headers = {
+        'User-Agent': HTTP_UA,
+        Accept: 'text/html,application/xhtml+xml',
+      }
+      const cookie = this.cookieHeader()
+      if (cookie) headers.Cookie = cookie
       const res = await dtekHttpsRequest(PAGE, {
         method: 'GET',
-        headers: {
-          'User-Agent': HTTP_UA,
-          Accept: 'text/html,application/xhtml+xml',
-        },
+        headers,
         timeoutMs: 30_000,
       })
       this.stats.requests += 1
       if (res.status === 403 || looksLikeWafBody(res.text)) {
         console.warn(
-          `http: HTML warmup got WAF/captcha (HTTP ${res.status}) — skip page cookies, try AJAX-only`,
+          `http: HTML warmup got WAF/captcha (HTTP ${res.status}) — keep seeded cookies, try AJAX-only`,
         )
         return false
       }
@@ -525,11 +529,16 @@ class HttpSession {
   }
 
   async bootstrapCsrf() {
+    // Keep browser-seeded Imperva cookies; stripping them causes 403 on this host.
     let lastBlocked = null
     for (let attempt = 1; attempt <= 10; attempt += 1) {
-      for (const name of [...this.jar.keys()]) {
-        if (/^(visid_incap_|incap_ses_|nlbi_|incap_wrt_)/i.test(name)) {
-          this.jar.delete(name)
+      if (attempt > 1) {
+        const seeded = await loadBrowserCookieHeader()
+        if (seeded) {
+          for (const [name, value] of parseCookieHeader(seeded.header)) {
+            this.jar.set(name, value)
+          }
+          this.syncCsrfFromJar()
         }
       }
       const res = await dtekHttpsRequest(AJAX, {

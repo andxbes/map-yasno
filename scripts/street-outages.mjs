@@ -269,9 +269,10 @@ class DtekSession {
   }
 
   /**
-   * Skip WAF bodies entirely. On clean responses keep app cookies (_csrf etc.)
-   * but drop Imperva crumbs — sending unsolved incap_ses on the next AJAX
-   * gets an immediate 403 from this TLS fingerprint.
+   * Skip WAF bodies. Keep app cookies (_csrf etc.) from clean Set-Cookie.
+   * Never absorb Node-issued Imperva crumbs (unsolved → 403), but do not
+   * delete browser-seeded incap_ses / visid_incap from DTEK_COOKIE — street
+   * live and dump:schedule both need those.
    */
   absorbCookies(setCookies, { status = 0, body = '' } = {}) {
     if (status === 403 || looksLikeWafBody(body)) return
@@ -307,15 +308,22 @@ class DtekSession {
   }
 
   async bootstrapCsrf() {
-    // Imperva may 403 a few times on OpenSSL TLS. Retry clean (no WAF crumbs).
+    // Imperva may 403 a few times on OpenSSL TLS — retry.
     // Yii often answers the first getStreets with HTTP 400 + Set-Cookie _csrf
     // (no token yet) — that is success for cookie bootstrap, not a hard fail.
+    // Keep browser-seeded incap_* / visid_* cookies: stripping them → instant 403
+    // on hosts where only a real Chrome session clears Imperva (this machine).
+    // absorbCookies already refuses Node-issued Imperva crumbs.
     let lastBlocked = null
     for (let attempt = 1; attempt <= 10; attempt += 1) {
-      // Always handshake without leftover challenge cookies.
-      for (const name of [...this.jar.keys()]) {
-        if (/^(visid_incap_|incap_ses_|nlbi_|incap_wrt_)/i.test(name)) {
-          this.jar.delete(name)
+      if (attempt > 1) {
+        // Refresh seed in case a failed attempt cleared csrf; keep Imperva jar.
+        const seeded = await loadBrowserCookieHeader()
+        if (seeded) {
+          for (const [name, value] of parseCookieHeader(seeded.header)) {
+            this.jar.set(name, value)
+          }
+          this.syncCsrfFromJar()
         }
       }
       const res = await dtekHttpsRequest(AJAX, {

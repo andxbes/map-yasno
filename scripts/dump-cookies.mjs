@@ -2,14 +2,16 @@
 /**
  * Refresh DTEK_COOKIE in config/serve.env.
  *
- * 1) Try plain Node fetch (no browser)
- * 2) If WAF/403/no CSRF — open Playwright Chromium (local desktop)
+ * 1) Try Node via node:https (not undici fetch)
+ * 2) If WAF/403/no CSRF — open Playwright, preferring system Chrome
+ *    (bundled Chromium is often Error-15'd while real Chrome on the same IP works)
  *
  * Playwright (only when Node fails):
  *   npm i -D playwright
- *   npx playwright install chromium
+ *   npx playwright install chromium   # fallback if no system Chrome
  *   npm run dump:cookies
  *
+ * Channel: DTEK_COOKIES_CHANNEL=chrome|chromium (default: chrome if installed)
  * Headless: DTEK_COOKIES_HEADED=0 (often blocked by Imperva)
  */
 
@@ -29,6 +31,10 @@ const HTTP_UA =
 const HEADED = process.env.DTEK_COOKIES_HEADED !== '0'
 const WAIT_MS = Math.max(30_000, Number(process.env.DTEK_COOKIES_WAIT_MS || 180_000))
 const FORCE_BROWSER = process.env.DTEK_COOKIES_BROWSER === '1'
+/** Prefer real Chrome: Imperva often Error-15s Playwright's bundled Chromium only. */
+const CHANNEL_PREF = String(process.env.DTEK_COOKIES_CHANNEL || 'chrome')
+  .trim()
+  .toLowerCase()
 
 loadEnvFile(SERVE_ENV_PATH)
 
@@ -42,10 +48,10 @@ function looksLikeWaf(text) {
 
 function geoBlockHint(extra = '') {
   return (
-    `Imperva Error 15 = geo/IP policy on THIS machine's public IP (not map PORT 4173/1234).\n` +
-    `Browser on another network may open dtek fine while Node/Playwright here get 403.\n` +
-    `Fix: open https://www.dtek-dnem.com.ua/ua/shutdowns in a working browser → DevTools → Cookie,\n` +
-    `paste into config/serve.env as DTEK_COOKIE="…", then npm run dump:schedule.\n` +
+    `Imperva Error 15 often hits Node / Playwright's bundled Chromium, while system Chrome on the same IP works.\n` +
+    `Not the map listen port (4173 vs 1234). dump:cookies prefers channel=chrome when installed.\n` +
+    `Manual: open https://www.dtek-dnem.com.ua/ua/shutdowns in Chrome → DevTools → Cookie →\n` +
+    `DTEK_COOKIE="…" in config/serve.env, then npm run dump:schedule.\n` +
     (extra ? `${extra}\n` : '')
   )
 }
@@ -265,9 +271,11 @@ async function waitForSession(context, page) {
 
     if (geo) {
       geoHits += 1
-      if (geoHits >= 3) {
+      // Bundled Chromium often stays on Error 15 forever; give real Chrome longer
+      // (JS challenge / manual captcha). Hard-fail only after sustained geo page.
+      if (geoHits >= 25) {
         throw new Error(
-          `Imperva Error 15 (geo/IP) on this host — Playwright cannot clear it.\n${geoBlockHint()}`,
+          `Imperva Error 15 still up after ~25s — this browser channel cannot clear it.\n${geoBlockHint()}`,
         )
       }
     }
@@ -290,19 +298,49 @@ async function waitForSession(context, page) {
   )
 }
 
+async function launchCookieBrowser(chromium) {
+  const launchArgs = ['--disable-blink-features=AutomationControlled']
+  const order =
+    CHANNEL_PREF === 'chromium'
+      ? ['chromium', 'chrome']
+      : CHANNEL_PREF === 'chrome' || !CHANNEL_PREF
+        ? ['chrome', 'chromium']
+        : [CHANNEL_PREF, 'chrome', 'chromium']
+
+  const tried = []
+  let lastError = null
+  for (const channel of [...new Set(order)]) {
+    tried.push(channel)
+    try {
+      const browser = await chromium.launch({
+        headless: !HEADED,
+        ...(channel === 'chromium' ? {} : { channel }),
+        args: launchArgs,
+      })
+      return { browser, channel }
+    } catch (error) {
+      lastError = error
+      console.warn(
+        `Playwright channel=${channel} failed: ${error?.message || error} — try next…`,
+      )
+    }
+  }
+  throw lastError || new Error(`no Playwright browser (tried ${tried.join(', ')})`)
+}
+
 async function tryBrowserCookies() {
   const { chromium } = await loadPlaywright()
+  const { browser, channel } = await launchCookieBrowser(chromium)
   console.log(
-    `dump:cookies → Playwright ${PAGE}` + (HEADED ? ' (headed)' : ' (headless)'),
+    `dump:cookies → Playwright ${PAGE}` +
+      ` (channel=${channel}` +
+      (HEADED ? ', headed)' : ', headless)'),
   )
 
-  const browser = await chromium.launch({
-    headless: !HEADED,
-    args: ['--disable-blink-features=AutomationControlled'],
-  })
+  // Do not override UA when using system Chrome — mismatch triggers Imperva.
   const context = await browser.newContext({
     locale: 'uk-UA',
-    userAgent: HTTP_UA,
+    ...(channel === 'chromium' ? { userAgent: HTTP_UA } : {}),
     viewport: { width: 1280, height: 800 },
   })
   const page = await context.newPage()
@@ -355,7 +393,7 @@ async function main() {
     }
     console.warn('Node path failed — falling back to browser…')
   } else {
-    console.log('DTEK_COOKIES_BROWSER=1 — skip Node, open Chromium')
+    console.log('DTEK_COOKIES_BROWSER=1 — skip Node, open browser')
   }
 
   const browserResult = await tryBrowserCookies()
