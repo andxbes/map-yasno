@@ -1,9 +1,13 @@
 /**
  * Live per-street outages from DTEK getHomeNum, for the map click proxy.
- * Queries all compatible street-name aliases in a city (word-order / short forms).
+ * Prefers one street-book alias (word-order twin only if needed).
  * In-memory cache + in-flight coalesce (default 10 min) so many clients share one DTEK hit.
+ *
+ * One shared DtekSession: all upstream posts are serialized (parallel clicks otherwise
+ * race the cookie jar → first OK, next WAF).
  */
 import { randomBytes } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -12,7 +16,8 @@ import { classifyDtekBlock, dtekBlockedError, looksLikeWafBody } from './dtek-wa
 import { loadEnvFile } from './load-env.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-loadEnvFile(path.join(ROOT, 'config', 'serve.env'))
+const SERVE_ENV_PATH = path.join(ROOT, 'config', 'serve.env')
+loadEnvFile(SERVE_ENV_PATH)
 
 const PAGE = 'https://www.dtek-dnem.com.ua/ua/shutdowns'
 const AJAX = 'https://www.dtek-dnem.com.ua/ua/ajax'
@@ -30,8 +35,11 @@ const NEGATIVE_CACHE_MS = Math.max(
   15_000,
   Number(process.env.STREET_OUTAGE_NEGATIVE_CACHE_MS || 60_000),
 )
-/** Cap parallel live getHomeNum walks (aliases across requests share this). */
-const MAX_UPSTREAM = Math.max(1, Number(process.env.STREET_OUTAGE_MAX_UPSTREAM || 2))
+/**
+ * Parallel getHomeNum slots. Default 1 — one Imperva jar; >1 without a mutex
+ * used to race cookies (first click OK, next WAF). Mutex still serializes posts.
+ */
+const MAX_UPSTREAM = Math.max(1, Number(process.env.STREET_OUTAGE_MAX_UPSTREAM || 1))
 const MAX_ALIASES = Math.max(1, Number(process.env.STREET_OUTAGE_MAX_ALIASES || 4))
 const MAX_CACHE_ENTRIES = Math.max(50, Number(process.env.STREET_OUTAGE_MAX_CACHE || 400))
 
@@ -68,6 +76,18 @@ const inflight = new Map()
 let session = null
 /** @type {{ at: number, streetsByCity: Record<string, string[]> } | null} */
 let streetBook = null
+
+/** Serialize all DTEK session I/O (shared jar). */
+let sessionChain = Promise.resolve()
+
+function withSessionLock(fn) {
+  const run = sessionChain.then(fn, fn)
+  sessionChain = run.then(
+    () => undefined,
+    () => undefined,
+  )
+  return run
+}
 
 let upstreamActive = 0
 /** @type {(() => void)[]} */
@@ -197,7 +217,35 @@ function parseCookieHeader(raw) {
   return jar
 }
 
+/** Always prefer fresh DTEK_COOKIE from serve.env (dump:cookies without map restart). */
+function readDtekCookieFromServeEnvFile() {
+  if (!existsSync(SERVE_ENV_PATH)) return ''
+  try {
+    const text = readFileSync(SERVE_ENV_PATH, 'utf8')
+    for (const line of text.split(/\r?\n/)) {
+      const trimmed = line.trim()
+      if (!trimmed.startsWith('DTEK_COOKIE=') || trimmed.startsWith('#')) continue
+      let value = trimmed.slice('DTEK_COOKIE='.length).trim()
+      if (
+        (value.startsWith('"') && value.endsWith('"')) ||
+        (value.startsWith("'") && value.endsWith("'"))
+      ) {
+        value = value.slice(1, -1)
+      }
+      return value.trim()
+    }
+  } catch {
+    // optional
+  }
+  return ''
+}
+
 async function loadBrowserCookieHeader() {
+  const fromFile = readDtekCookieFromServeEnvFile()
+  if (fromFile) {
+    process.env.DTEK_COOKIE = fromFile
+    return { source: 'DTEK_COOKIE', header: fromFile }
+  }
   const fromEnv = String(process.env.DTEK_COOKIE || '').trim()
   if (fromEnv) return { source: 'DTEK_COOKIE', header: fromEnv }
   try {
@@ -307,15 +355,16 @@ class DtekSession {
     return headers
   }
 
-  async bootstrapCsrf() {
+  async bootstrapCsrf({ maxAttempts = 10 } = {}) {
     // Imperva may 403 a few times on OpenSSL TLS — retry.
     // Yii often answers the first getStreets with HTTP 400 + Set-Cookie _csrf
     // (no token yet) — that is success for cookie bootstrap, not a hard fail.
     // Keep browser-seeded incap_* / visid_* cookies: stripping them → instant 403
     // on hosts where only a real Chrome session clears Imperva (this machine).
     // absorbCookies already refuses Node-issued Imperva crumbs.
+    const attempts = Math.max(1, Math.min(10, Number(maxAttempts) || 10))
     let lastBlocked = null
-    for (let attempt = 1; attempt <= 10; attempt += 1) {
+    for (let attempt = 1; attempt <= attempts; attempt += 1) {
       if (attempt > 1) {
         // Refresh seed in case a failed attempt cleared csrf; keep Imperva jar.
         const seeded = await loadBrowserCookieHeader()
@@ -435,15 +484,19 @@ class DtekSession {
       }
       this.syncCsrfFromJar()
     }
-    await this.bootstrapCsrf()
+    // Fail-fast recovery — a 10× CSRF hammer after one 403 burns the Imperva session.
+    await this.bootstrapCsrf({ maxAttempts: 2 })
     this.ready = true
   }
 
   async post(method, fields, { allowFail = false } = {}) {
     // Keep upstream pacing light — long gaps after CSRF make Imperva re-challenge.
-    await sleep(50)
+    await sleep(80)
     let answer = await this.rawPost(method, fields)
-    if (answer.status === 400 || answer.status === 403 || looksLikeWafBody(answer.text)) {
+    const softFail =
+      answer.status === 400 || answer.status === 403 || looksLikeWafBody(answer.text)
+    if (softFail) {
+      const wasWaf = answer.status === 403 || looksLikeWafBody(answer.text)
       await this.refreshCsrf()
       answer = await this.rawPost(method, fields)
       const block = classifyDtekBlock(answer.text, answer.status)
@@ -455,6 +508,11 @@ class DtekSession {
             : `dtek blocked on ${method} (HTTP ${answer.status})`,
           { geo: block.geo },
         )
+      }
+      // CSRF 400 that survived refresh — do not treat as hard WAF for allowFail.
+      if (wasWaf && (answer.status === 403 || looksLikeWafBody(answer.text))) {
+        this.reset()
+        throw dtekBlockedError(`dtek blocked on ${method} (HTTP ${answer.status})`)
       }
     }
     if (!answer?.json?.result) {
@@ -566,22 +624,24 @@ function mergeHouse(prev, next) {
 async function fetchLiveStreet(cityKey, streetName) {
   await acquireUpstream()
   try {
-    const s = await getSession()
-    const answer = await s.post(
-      'getHomeNum',
-      [
-        { name: 'city', value: cityKey },
-        { name: 'street', value: streetName },
-        { name: 'house_num', value: '' },
-        { name: 'updateFact', value: '' },
-      ],
-      { allowFail: true },
-    )
-    if (!answer) return { houses: [], updateTimestamp: null }
-    return {
-      houses: housesFromAnswer(answer),
-      updateTimestamp: answer.updateTimestamp || null,
-    }
+    return await withSessionLock(async () => {
+      const s = await getSession()
+      const answer = await s.post(
+        'getHomeNum',
+        [
+          { name: 'city', value: cityKey },
+          { name: 'street', value: streetName },
+          { name: 'house_num', value: '' },
+          { name: 'updateFact', value: '' },
+        ],
+        { allowFail: true },
+      )
+      if (!answer) return { houses: [], updateTimestamp: null }
+      return {
+        houses: housesFromAnswer(answer),
+        updateTimestamp: answer.updateTimestamp || null,
+      }
+    })
   } finally {
     releaseUpstream()
   }
@@ -642,12 +702,17 @@ export async function getStreetOutages(city, street) {
       let updateTimestamp = null
       const queried = []
       for (const alias of aliases) {
-        // Throws DTEK_BLOCKED on WAF — stops the alias loop immediately.
-        const live = await fetchLiveStreet(cityKey, alias)
-        queried.push(alias)
-        if (live.updateTimestamp) updateTimestamp = live.updateTimestamp
-        for (const row of live.houses) {
-          byHouse.set(row.house, mergeHouse(byHouse.get(row.house), row))
+        try {
+          const live = await fetchLiveStreet(cityKey, alias)
+          queried.push(alias)
+          if (live.updateTimestamp) updateTimestamp = live.updateTimestamp
+          for (const row of live.houses) {
+            byHouse.set(row.house, mergeHouse(byHouse.get(row.house), row))
+          }
+        } catch (error) {
+          // Word-order twins are separate DTEK rows — keep partial if WAF hits mid-loop.
+          if (error?.code === 'DTEK_BLOCKED' && byHouse.size > 0) break
+          throw error
         }
       }
 

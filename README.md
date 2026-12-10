@@ -199,7 +199,7 @@ npm run dump:dtek -- --place=auly --redo   # перезібрати лише А�
 | `npm run dump:dtek` | дамп адрес з `config/places.json` (за замовч. лише pending) |
 | `npm run dump:status` | покриття place’ів у checkpoint |
 | `npm run dump:schedule` | лише розклад |
-| `npm run dump:cookies` | оновити `DTEK_COOKIE` у `serve.env`: спочатку Node (`node:https`), якщо WAF — Playwright (за замовч. system Chrome; `DTEK_COOKIES_CHANNEL=chromium` — bundled) |
+| `npm run dump:cookies` | оновити `DTEK_COOKIE`: Node → **system Chrome** + raw CDP (без Playwright; капчу в вікні); `DTEK_COOKIES_CDP=…` — вже відкритий Chrome |
 | `npm run dump:houses` | повторний обхід вулиць: оновити групи (+ export + `data/group-drift-*.csv`); карта окремо через `map:build` |
 | `npm run dump:houses:kamianske` | те саме лише для `kamianske` (~630 вулиць), без решти НП |
 | `npm run map:build` | OSM + join → `data/map.json` (маніфест) + `data/places/{id}.json` |
@@ -208,7 +208,7 @@ npm run dump:dtek -- --place=auly --redo   # перезібрати лише А�
 | `npm run clean:data` | прибрати сміття в `data/`: `group-drift-*.csv`, `map-kamianske.json`, `*.part`; `--dry-run`; `--empty-osm` — порожні OSM-stubs |
 | `npm run dump:city` | окремий дослідницький дамп Yasno API (не основний пайплайн карти) |
 
-Сервер (`scripts/serve-map.mjs`) віддає `data/map.json` як `/city.json`, з fallback на старий `data/map-kamianske.json`. Поки процес живий — **щогодини** (і на старті) тягне `dump:schedule`; ДТЕК інколи міняє fact серед дня. `map:build` лише коли змінились `today`/`updatedAt` (запис `map.json` атомарний через `.part`). Якщо Imperva/WAF ріже **Node / Playwright Chromium**, а звичайний **Chrome на цьому ж ПК** відкриває сайт нормально — це **не** порт карти (`4173` vs `1234`). `Host`-allowlist додає `PUBLIC_HOST:PORT` і, якщо є NAT, `PUBLIC_HOST:PUBLIC_PORT` (зовнішній порт ≠ listen). Типові причини: (1) TLS/JA3-відбиток Node `fetch` — дамп і `/api/street-outages` ходять через `node:https` (`scripts/dtek-http.mjs`); (2) **Imperva Error 15** на **bundled Chromium** Playwright — `dump:cookies` за замовчуванням бере **system Chrome** (`DTEK_COOKIES_CHANNEL=chrome`), без підміни UA; (3) `DTEK_COOKIE` спільний для `dump:schedule` і `/api/street-outages`, але live перед кожним CSRF-bootstrap **зрізав** `incap_ses_*`/`visid_*` → 403 на кліку по вулиці, хоча куки вже були в `serve.env`; тепер обидва шляхи лишають браузерну Imperva-сесію. Якщо й Chrome з Playwright не проходить — Cookie з ручного Chrome → `DTEK_COOKIE` у `config/serve.env`. Примусово браузер: `DTEK_COOKIES_BROWSER=1`. Запасний файл — `config/dtek.cookies`. Далі `npm run dump:schedule` / cron підхопить сам. На Termux Playwright не став. При жорсткому блоці dump **одразу зупиняється** → `data/schedule-fetch.json`, наступна спроба не раніше ніж за годину. Окремого API «лише розклад» у ДТЕК немає — `fact` приїжджає в `getHomeNum`, тому `dump:schedule` робить **1–2** такі запити (перша вулиця з `dtekCities`), без обходу вулиць. Порожній fact без слотів не затирає попередній графік. У сайдбарі **«Графік на … · оновлено …»**. Вкладка раз на хвилину питає легкий `/schedule-meta.json` (`data/schedule-meta.json`) і `reload`, якщо на диску новіший графік.
+Сервер (`scripts/serve-map.mjs`) віддає `data/map.json` як `/city.json`, з fallback на старий `data/map-kamianske.json`. Поки процес живий — **щогодини** (і на старті) тягне `dump:schedule`; ДТЕК інколи міняє fact серед дня. `map:build` лише коли змінились `today`/`updatedAt` (запис `map.json` атомарний через `.part`). Якщо Imperva/WAF ріже **Node**, а звичайний **Chrome на цьому ж ПК** відкриває сайт нормально — це **не** порт карти (`4173` vs `1234`). На `BIND=0.0.0.0` перевірка `Host` вимкнена (немає списку «вибраних» IP); на localhost — лише loopback. Типові причини: (1) TLS/JA3-відбиток Node `fetch` — дамп і `/api/street-outages` ходять через `node:https` (`scripts/dtek-http.mjs`); (2) **Imperva Error 15** на автоматизації ≠ бан IP; `dump:cookies` без Playwright — system Chrome + CDP (капча в вікні), або `DTEK_COOKIES_CDP=…` / ручний `DTEK_COOKIE`; (3) `DTEK_COOKIE` спільний для `dump:schedule` і `/api/street-outages`, але live перед кожним CSRF-bootstrap **зрізав** `incap_ses_*`/`visid_*` → 403 на кліку по вулиці, хоча куки вже були в `serve.env`; тепер обидва шляхи лишають браузерну Imperva-сесію. Якщо й Chrome з Playwright не проходить — Cookie з ручного Chrome → `DTEK_COOKIE` у `config/serve.env`. Примусово браузер: `DTEK_COOKIES_BROWSER=1`. Запасний файл — `config/dtek.cookies`. Далі `npm run dump:schedule` / cron підхопить сам. На Termux Playwright не став. При жорсткому блоці dump **одразу зупиняється** → `data/schedule-fetch.json`, наступна спроба не раніше ніж за годину. Окремого API «лише розклад» у ДТЕК немає — `fact` приїжджає в `getHomeNum`, тому `dump:schedule` робить **1–2** такі запити (перша вулиця з `dtekCities`), без обходу вулиць. Порожній fact без слотів не затирає попередній графік. У сайдбарі **«Графік на … · оновлено …»**. Вкладка раз на хвилину питає легкий `/schedule-meta.json` (`data/schedule-meta.json`) і `reload`, якщо на диску новіший графік.
 
 **Публічний доступ / проброс порту.** Без налаштувань — лише localhost (`http://127.0.0.1:4173`). Порт і домен/IP можна задати через env **або** файл `config/serve.env` (приклад: `config/serve.env.example`; сам `serve.env` у `.gitignore`):
 
@@ -229,17 +229,17 @@ PORT=4173 PUBLIC_HOST=203.0.113.10 PUBLIC_PORT=1234 BIND=0.0.0.0 npm run map
 | Ключ | Default | Що робить |
 |------|---------|-----------|
 | `PORT` | `4173` | порт |
-| `PUBLIC_HOST` | _(порожньо)_ | публічний домен або IP (через кому); alias `DOMAIN` |
-| `PUBLIC_PORT` | _(порожньо)_ | зовнішній порт у URL, якщо NAT/проброс ≠ `PORT` (інакше `/api/*` → **421**) |
+| `PUBLIC_HOST` | _(порожньо)_ | публічний домен/IP для лога URL; alias `DOMAIN` (не allowlist) |
+| `PUBLIC_PORT` | _(порожньо)_ | зовнішній порт у лог-URL, якщо NAT ≠ `PORT` |
 | `BIND` | `127.0.0.1`, або `0.0.0.0` якщо є `PUBLIC_HOST` | на чому слухати (`HOST=` теж ок) |
-| `ALLOWED_HOSTS` | localhost + `PUBLIC_HOST` | явний список `Host`; `*` — вимкнути перевірку |
+| `ALLOWED_HOSTS` | loopback якщо localhost-bind; **вимкнено** на `0.0.0.0` | явний список або `*`; публічний bind не тримає «вибрані IP» |
 | `MAX_CONNECTIONS` | `64` | ліміт одночасних з’єднань |
 | `RATE_LIMIT` | `90` | макс. запитів на IP за хвилину |
 | `CLOCK_OFFSET_MINUTES` | `0` | лише серверний «сьогодні» для cron (`kyivToday`); якщо Termux на **+2 год** → `-120`. UI «зараз» = годинник **браузера** |
 | `DTEK_COOKIE` | _(порожньо)_ | Cookie з браузера, якщо Node ловить Imperva 403; у лапках одним рядком |
 | `STREET_OUTAGE_CACHE_MS` | `600000` (10 хв) | TTL кешу `/api/street-outages` (live-уточнення по вулиці при кліку) |
 | `STREET_OUTAGE_RATE_LIMIT` | `20` | окремий ліміт запитів `/api/street-outages` на IP/хв (загальний `RATE_LIMIT` теж діє) |
-| `STREET_OUTAGE_MAX_UPSTREAM` | `2` | макс. паралельних live `getHomeNum` до ДТЕК |
+| `STREET_OUTAGE_MAX_UPSTREAM` | `1` | макс. слотів live `getHomeNum` (сесія ДТЕК завжди під mutex — паралельні кліки більше не гонять cookie jar) |
 | `STREET_OUTAGE_NEGATIVE_CACHE_MS` | `60000` | кеш помилок/WAF, щоб не долбити ДТЕК повторами |
 | `SCHEDULE_INTERVAL_MS` | `3600000` (1h) | інтервал poll розкладу (не частіше) |
 | `SCHEDULE_CRON` | _(увімкнено)_ | `0` — не опитувати розклад |
@@ -248,7 +248,7 @@ Shell-env має пріоритет над значеннями з `config/serve
 
 **Автооновлення графіка (`npm run map`).** При старті процесу одразу йде `dump:schedule` (boot), потім той самий цикл кожні `SCHEDULE_INTERVAL_MS` (за замовч. 1 год). `map:build` викликається **лише** якщо після дампу змінились `today` або `updatedAt` — якщо fact той самий, збірка карти пропускається (це нормально для швидкого старту). `SCHEDULE_CRON=0` вимикає весь poll. Окремо: `npm run map:refresh` = завжди `dump:schedule` + `map:build` вручну, без HTTP-сервера.
 
-Лише GET/HEAD; чужі методи → 405; чужий `Host` → 421; оверліміт → 429. Дамп `dtek-dnem.json` і checkpoint **не** віддаються по HTTP. `/city.json` — публічні адреси/групи за задумом продукту.
+Лише GET/HEAD; чужі методи → 405; чужий `Host` → 421 лише в localhost-режимі (або з явним `ALLOWED_HOSTS`); оверліміт → 429. Дамп `dtek-dnem.json` і checkpoint **не** віддаються по HTTP. `/city.json` — публічні адреси/групи за задумом продукту.
 
 `/api/street-outages` — публічний проксі до ДТЕК: фіксований URL (не SSRF), лише міста/вулиці з довідника checkpoint, кеш ~10 хв + coalesce, окремий rate limit, ліміт паралелі upstream. Це зменшує ризик «через нас долбити ДТЕК», але не робить endpoint невидимим: багато різних IP/вулиць усе одно можуть витратити твій `DTEK_COOKIE`/ліміти Imperva.
 
@@ -291,7 +291,7 @@ Shell-env має пріоритет над значеннями з `config/serve
 - список груп `GPV…`, клік по рядку фільтрує будинки групи; під рядком акордеон з інтервалами `yes` (коли є світло) — клік по інтервалу ставить повзунок на його початок; сортування: (1) зі світлом зараз, якщо увімкнено «Де є світло», (2) кількість будинків у видимій області карти, (3) загальна кількість адрес ДТЕК; напівпрозорі: без світла (коли чекбокс увімкнено) і відсутні у видимій області; чіпи «зі світлом» лише коли чекбокс увімкнено;
 - «Де є світло» + повзунок часу (крок 10 хв на слайдері, TZ `Europe/Kyiv`); кнопки ± і ←/→ стрибають до **наступного вмикання/вимикання** (вибрані групи, інакше всі з фічами на карті); ховаються фічі з темним `group`; вибір групи фільтрує її копії; темні / поза екраном у списку тьмяніші, але лишаються окремими рядками;
 - пошук адреси з автодоповненням → зум на будинок (без фільтрації/підсвітки шару);
-- клік по будинку/вулиці — адреса, місто, **усі** групи й статус на вибрану хвилину; додатково сервер питає ДТЕК `getHomeNum` по вулиці (`/api/street-outages`) і в попапі показує live-уточнення (аварія / стабілізація + інтервал). Будинки з уточненням: червона заливка + номер на карті, список номерів у попапі (клік → зум); при кліку по вулиці карта підлітає до них. Кеш відповіді **~10 хв** на сервері (`STREET_OUTAGE_CACHE_MS`); запит іде по **усіх** сумісних назвах вулиці в довіднику (порядок слів / скорочення).
+- клік по будинку/вулиці — адреса, місто, **усі** групи й статус на вибрану хвилину; додатково сервер питає ДТЕК `getHomeNum` по вулиці (`/api/street-outages`) і в попапі показує live-уточнення (аварія / стабілізація + інтервал). Будинки з уточненням: червона заливка + номер на карті, список номерів у попапі (клік → зум); при кліку по вулиці карта підлітає до них. Кеш відповіді **~10 хв** на сервері (`STREET_OUTAGE_CACHE_MS`); запит іде по сумісних назвах вулиці в довіднику (порядок слів — окремі рядки в ДТЕК). Live-сесія **серіалізована** (інакше перший клік ок, наступні WAF). `DTEK_COOKIE` перечитується з `serve.env` при кожному seed.
 
 ---
 

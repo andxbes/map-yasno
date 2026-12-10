@@ -498,6 +498,9 @@ body {
   font: 13px/1.4 "Segoe UI", system-ui, sans-serif;
   border-radius: 12px;
   padding: 10px 12px;
+  max-height: min(70vh, 420px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .popup b { font-size: 15px; }
@@ -542,6 +545,10 @@ body {
   flex-wrap: wrap;
   gap: 4px;
   margin-top: 6px;
+  max-height: min(28vh, 180px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 2px;
 }
 
 .popup .live-house {

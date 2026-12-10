@@ -2,5 +2,6 @@ node_modules/
 data/
 config/serve.env
 config/dtek.cookies
+config/chrome-cookies-profile/
 *.log
 .DS_Store

@@ -10,10 +10,13 @@
  *
  * Bind / Host (default = localhost only):
  *   PORT=4173
- *   PUBLIC_HOST=map.example.com   # or IP; comma-separated; also DOMAIN=
- *   PUBLIC_PORT=1234              # external port if NAT/forward ≠ PORT
+ *   PUBLIC_HOST=map.example.com   # or IP; for log URL; also DOMAIN=
+ *   PUBLIC_PORT=1234              # external URL port if NAT ≠ PORT (log only)
  *   BIND=0.0.0.0                  # optional; auto 0.0.0.0 when PUBLIC_HOST set
- *   ALLOWED_HOSTS=*               # skip Host check (override)
+ *   ALLOWED_HOSTS=*               # force skip Host check
+ *
+ * Host check: localhost bind → only loopback Host. Public bind (0.0.0.0/::)
+ * → any Host (no “favorite IP” allowlist). Explicit ALLOWED_HOSTS=a,b still works.
  *
  * Same keys can live in config/serve.env (shell env wins if already set).
  */
@@ -86,12 +89,12 @@ function hostVariants(host) {
   const out = new Set([value])
   if (!value.includes(':') && !value.startsWith('[')) {
     out.add(`${value}:${PORT}`)
-    if (PUBLIC_PORT && PUBLIC_PORT !== PORT) out.add(`${value}:${PUBLIC_PORT}`)
   }
   return [...out]
 }
 
-function defaultAllowedHosts() {
+/** Loopback-only allowlist when not binding publicly. */
+function localhostAllowedHosts() {
   const hosts = new Set([
     ...hostVariants('127.0.0.1'),
     ...hostVariants('localhost'),
@@ -100,20 +103,20 @@ function defaultAllowedHosts() {
   if (BIND && BIND !== '0.0.0.0' && BIND !== '::') {
     for (const item of hostVariants(BIND)) hosts.add(item)
   }
-  for (const pub of PUBLIC_HOSTS) {
-    for (const item of hostVariants(pub)) hosts.add(item)
-  }
   return hosts
 }
 
+const BIND_PUBLIC = BIND === '0.0.0.0' || BIND === '::'
 const ALLOWED_HOSTS_RAW = (process.env.ALLOWED_HOSTS || '').trim()
-const ALLOW_ANY_HOST = ALLOWED_HOSTS_RAW === '*'
+/** Public bind → accept any Host (rate limits still apply). No IP allowlist. */
+const ALLOW_ANY_HOST =
+  ALLOWED_HOSTS_RAW === '*' || (!ALLOWED_HOSTS_RAW && BIND_PUBLIC)
 const ALLOWED_HOSTS = ALLOW_ANY_HOST
   ? null
   : new Set(
       (ALLOWED_HOSTS_RAW
         ? ALLOWED_HOSTS_RAW.split(',').flatMap((h) => hostVariants(h))
-        : [...defaultAllowedHosts()]
+        : [...localhostAllowedHosts()]
       ).map((h) => h.toLowerCase()),
     )
 
@@ -317,6 +320,7 @@ const server = createServer(async (req, res) => {
 
   if (url.pathname === '/api/street-outages') {
     if (!takeStreetOutageRateToken(ip)) {
+      console.warn(`street-outages: 429 ip=${ip}`)
       res.writeHead(429, {
         'Content-Type': 'application/json; charset=utf-8',
         'Retry-After': '60',
@@ -326,9 +330,14 @@ const server = createServer(async (req, res) => {
     }
     const city = String(url.searchParams.get('city') || '').trim().slice(0, 120)
     const street = String(url.searchParams.get('street') || '').trim().slice(0, 160)
+    const label = `${city || '?'} / ${street || '?'}`
     try {
       const payload = await getStreetOutages(city, street)
       const body = JSON.stringify(payload)
+      const cacheNote = payload.cached
+        ? ` cached=${payload.cacheAgeSec || 0}s`
+        : ` houses=${payload.houseCount ?? 0}`
+      console.log(`street-outages: ok ${label}${cacheNote}`)
       res.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',
         'Cache-Control': `public, max-age=${payload.cacheTtlSec || 600}`,
@@ -340,16 +349,22 @@ const server = createServer(async (req, res) => {
       const status =
         error?.status ||
         (error?.code === 'DTEK_BLOCKED' ? 503 : 500)
+      const blocked = error?.code === 'DTEK_BLOCKED'
+      console.warn(
+        `street-outages: ${blocked ? 'WAF' : `HTTP ${status}`} ${label}` +
+          ` — ${error?.message || error}`,
+      )
       const body = JSON.stringify({
         ok: false,
         error: error?.message || 'street outages unavailable',
-        blocked: error?.code === 'DTEK_BLOCKED',
+        blocked,
         geoBlocked: Boolean(error?.geo),
       })
       res.writeHead(status, {
         'Content-Type': 'application/json; charset=utf-8',
-        // Brief browser cache on errors so refresh storms do not re-hammer DTEK.
-        'Cache-Control': error?.code === 'DTEK_BLOCKED' ? 'public, max-age=60' : 'no-store',
+        // no-store on errors — browser must not keep a WAF popup for 60s with no server hit.
+        // Server-side negative cache still limits DTEK hammering.
+        'Cache-Control': 'no-store',
         'Content-Length': Buffer.byteLength(body),
       })
       if (method === 'HEAD') res.end()
@@ -425,8 +440,15 @@ server.listen(PORT, BIND, () => {
       }
     }
   }
-  if (ALLOW_ANY_HOST) console.log('host check: disabled (ALLOWED_HOSTS=*)')
-  else console.log(`host check: ${[...ALLOWED_HOSTS].join(', ')}`)
+  if (ALLOW_ANY_HOST) {
+    console.log(
+      ALLOWED_HOSTS_RAW === '*'
+        ? 'host check: disabled (ALLOWED_HOSTS=*)'
+        : `host check: disabled (public bind ${BIND})`,
+    )
+  } else {
+    console.log(`host check: ${[...ALLOWED_HOSTS].join(', ')}`)
+  }
   console.log(`limits: maxConnections=${MAX_CONNECTIONS} rate=${RATE_LIMIT}/min/ip`)
   const outageCache = streetOutageCacheInfo()
   console.log(
