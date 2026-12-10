@@ -26,6 +26,7 @@ import { createGzip } from 'node:zlib'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadEnvFile } from './load-env.mjs'
+import { getStreetOutages, streetOutageCacheInfo } from './street-outages.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const SERVE_ENV_PATH = path.join(ROOT, 'config', 'serve.env')
@@ -69,6 +70,11 @@ const COMPRESSIBLE = new Set(['.html', '.js', '.css', '.json', '.svg'])
 const MAX_CONNECTIONS = Math.max(20, Number(process.env.MAX_CONNECTIONS || 64))
 /** Per-IP request budget per window. */
 const RATE_LIMIT = Math.max(10, Number(process.env.RATE_LIMIT || 90))
+/** Tighter budget for DTEK proxy — different streets bypass the 10m cache. */
+const STREET_OUTAGE_RATE_LIMIT = Math.max(
+  5,
+  Number(process.env.STREET_OUTAGE_RATE_LIMIT || 20),
+)
 const RATE_WINDOW_MS = 60_000
 
 function hostVariants(host) {
@@ -154,21 +160,30 @@ function clientIp(req) {
 }
 
 const rateBuckets = new Map()
+const streetOutageRateBuckets = new Map()
 
-function takeRateToken(ip) {
+function takeRateTokenFrom(map, ip, limit) {
   const now = Date.now()
-  let bucket = rateBuckets.get(ip)
+  let bucket = map.get(ip)
   if (!bucket || now >= bucket.resetAt) {
     bucket = { count: 0, resetAt: now + RATE_WINDOW_MS }
-    rateBuckets.set(ip, bucket)
+    map.set(ip, bucket)
   }
   bucket.count += 1
-  if (rateBuckets.size > 5000) {
-    for (const [key, value] of rateBuckets) {
-      if (now >= value.resetAt) rateBuckets.delete(key)
+  if (map.size > 5000) {
+    for (const [key, value] of map) {
+      if (now >= value.resetAt) map.delete(key)
     }
   }
-  return bucket.count <= RATE_LIMIT
+  return bucket.count <= limit
+}
+
+function takeRateToken(ip) {
+  return takeRateTokenFrom(rateBuckets, ip, RATE_LIMIT)
+}
+
+function takeStreetOutageRateToken(ip) {
+  return takeRateTokenFrom(streetOutageRateBuckets, ip, STREET_OUTAGE_RATE_LIMIT)
 }
 
 function hostAllowed(req) {
@@ -296,6 +311,48 @@ const server = createServer(async (req, res) => {
     return
   }
 
+  if (url.pathname === '/api/street-outages') {
+    if (!takeStreetOutageRateToken(ip)) {
+      res.writeHead(429, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Retry-After': '60',
+      })
+      res.end(JSON.stringify({ ok: false, error: 'Too many street-outage requests' }))
+      return
+    }
+    const city = String(url.searchParams.get('city') || '').trim().slice(0, 120)
+    const street = String(url.searchParams.get('street') || '').trim().slice(0, 160)
+    try {
+      const payload = await getStreetOutages(city, street)
+      const body = JSON.stringify(payload)
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': `public, max-age=${payload.cacheTtlSec || 600}`,
+        'Content-Length': Buffer.byteLength(body),
+      })
+      if (method === 'HEAD') res.end()
+      else res.end(body)
+    } catch (error) {
+      const status =
+        error?.status ||
+        (error?.code === 'DTEK_BLOCKED' ? 503 : 500)
+      const body = JSON.stringify({
+        ok: false,
+        error: error?.message || 'street outages unavailable',
+        blocked: error?.code === 'DTEK_BLOCKED',
+      })
+      res.writeHead(status, {
+        'Content-Type': 'application/json; charset=utf-8',
+        // Brief browser cache on errors so refresh storms do not re-hammer DTEK.
+        'Cache-Control': error?.code === 'DTEK_BLOCKED' ? 'public, max-age=60' : 'no-store',
+        'Content-Length': Buffer.byteLength(body),
+      })
+      if (method === 'HEAD') res.end()
+      else res.end(body)
+    }
+    return
+  }
+
   const cityFile = await resolveCityFile()
   const full = filePath(url.pathname, cityFile)
   if (!full) {
@@ -360,6 +417,12 @@ server.listen(PORT, BIND, () => {
   if (ALLOW_ANY_HOST) console.log('host check: disabled (ALLOWED_HOSTS=*)')
   else console.log(`host check: ${[...ALLOWED_HOSTS].join(', ')}`)
   console.log(`limits: maxConnections=${MAX_CONNECTIONS} rate=${RATE_LIMIT}/min/ip`)
+  const outageCache = streetOutageCacheInfo()
+  console.log(
+    `street outages: /api/street-outages cache=${Math.round(outageCache.ttlMs / 60_000)}m` +
+      ` rate=${STREET_OUTAGE_RATE_LIMIT}/min/ip` +
+      ` (STREET_OUTAGE_CACHE_MS / STREET_OUTAGE_RATE_LIMIT)`,
+  )
   if (CRON_ENABLED) {
     console.log(
       `schedule poll: every ${Math.round(INTERVAL_MS / 60_000)}m` +

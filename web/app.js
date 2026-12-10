@@ -967,7 +967,117 @@ function fitToSelected() {
   if (!bounds.isEmpty()) map.fitBounds(bounds, { padding: 48, maxZoom: 15 })
 }
 
-function showFeaturePopup(feature, lngLat) {
+let popupSeq = 0
+/** @type {maplibregl.Popup | null} */
+let activePopup = null
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+}
+
+function normHouseClient(value) {
+  return String(value || '')
+    .toUpperCase()
+    .replace(/\s+/g, '')
+    .replace(/[.\-_/]/g, '')
+    .replace(/A/g, 'А')
+    .replace(/B/g, 'В')
+    .replace(/C/g, 'С')
+    .replace(/E/g, 'Е')
+    .replace(/H/g, 'Н')
+    .replace(/I/g, 'І')
+    .replace(/K/g, 'К')
+    .replace(/M/g, 'М')
+    .replace(/O/g, 'О')
+    .replace(/P/g, 'Р')
+    .replace(/T/g, 'Т')
+    .replace(/X/g, 'Х')
+}
+
+function clearOutageHighlight() {
+  if (!mapReady || !map.getSource('outage-hl')) return
+  map.getSource('outage-hl').setData({ type: 'FeatureCollection', features: [] })
+}
+
+function paintOutageHighlight(payload, placeId) {
+  if (!mapReady || !map.getSource('outage-hl')) return
+  const aliases = new Set((payload.aliases || []).map((name) => String(name)))
+  const activeHouses = new Set()
+  for (const [house, row] of Object.entries(payload.houses || {})) {
+    if (row?.active) activeHouses.add(normHouseClient(house))
+  }
+  if (!aliases.size || !activeHouses.size) {
+    clearOutageHighlight()
+    return
+  }
+  const features = (city.features || []).filter((feature) => {
+    const props = feature.properties || {}
+    if (props.kind === 'street') return false
+    if (placeId && props.placeId && props.placeId !== placeId) return false
+    if (!aliases.has(String(props.street || ''))) return false
+    return activeHouses.has(normHouseClient(props.house))
+  })
+  // One outline per building footprint (multi-group copies share geometry).
+  const seen = new Set()
+  const unique = []
+  for (const feature of features) {
+    const key = buildingKey(feature)
+    if (seen.has(key)) continue
+    seen.add(key)
+    unique.push(feature)
+  }
+  map.getSource('outage-hl').setData({ type: 'FeatureCollection', features: unique })
+}
+
+function lookupLiveHouse(payload, house) {
+  if (!payload?.houses || house == null || house === '') return null
+  const exact = payload.houses[house]
+  if (exact) return exact
+  const want = normHouseClient(house)
+  for (const [key, row] of Object.entries(payload.houses)) {
+    if (normHouseClient(key) === want) return row
+  }
+  return null
+}
+
+function liveOutageHtml(payload, props, { loading = false, error = null } = {}) {
+  if (loading) {
+    return `<div class="live-outage loading">Уточнення з ДТЕК…</div>`
+  }
+  if (error) {
+    return `<div class="live-outage err">${escapeHtml(error)}</div>`
+  }
+  if (!payload) return ''
+  const houseRow = props.house ? lookupLiveHouse(payload, props.house) : null
+  const parts = []
+  if (houseRow?.active) {
+    parts.push(
+      `<div class="live-outage">` +
+        `<div class="live-title">${escapeHtml(houseRow.subType || 'Уточнення відключення')}</div>` +
+        `<div>${escapeHtml(houseRow.start || '?')} → ${escapeHtml(houseRow.end || '?')}</div>` +
+        (houseRow.groups?.length
+          ? `<div class="sub">${escapeHtml(houseRow.groups.map(groupLabel).join(', '))}</div>`
+          : '') +
+        `</div>`,
+    )
+  } else if (props.house) {
+    parts.push(`<div class="live-outage muted">Немає live-уточнення по цьому будинку (лише графік групи)</div>`)
+  }
+  const stamp = payload.updateTimestamp
+    ? ` · ДТЕК ${escapeHtml(payload.updateTimestamp)}`
+    : ''
+  const cache = payload.cached ? ' · кеш' : ''
+  parts.push(
+    `<div class="sub">На вулиці live: ${payload.activeCount || 0} з ${payload.houseCount || 0}${stamp}${cache}</div>`,
+  )
+  return parts.join('')
+}
+
+function popupBaseHtml(feature, liveBlock = '') {
   const props = feature.properties
   const isStreet = props.kind === 'street' || !props.house
   // Streets are painted per segment → label only that queue. Buildings may be true multi.
@@ -985,22 +1095,71 @@ function showFeaturePopup(feature, lngLat) {
       ]
     : allGroups
   const minute = targetMinute()
-  const cityLine = props.city ? `<div class="sub">${props.city}</div>` : ''
-  const title = isStreet ? props.street : `${props.street}, ${props.house}`
+  const cityLine = props.city ? `<div class="sub">${escapeHtml(props.city)}</div>` : ''
+  const title = isStreet
+    ? escapeHtml(props.street)
+    : `${escapeHtml(props.street)}, ${escapeHtml(props.house)}`
   const lines = groups
     .map((id) => {
       const item = groupById.get(id)
       const muted = selected.size && !selected.has(id) ? ' style="opacity:.55"' : ''
-      return `<div${muted}><b style="color:${item?.color || '#111'}" title="${id}">${groupLabel(id)}</b> · ${STATUS[statusAt(id, minute)] || 'немає слота'}</div>`
+      return `<div${muted}><b style="color:${item?.color || '#111'}" title="${escapeHtml(id)}">${groupLabel(id)}</b> · ${STATUS[statusAt(id, minute)] || 'немає слота'}</div>`
     })
     .join('')
   const multiNote = !isStreet && allGroups.length > 1 ? ' · кілька груп' : ''
-  new maplibregl.Popup({ closeButton: false, maxWidth: '280px' })
+  return `<div class="popup"><b>${title}</b>${cityLine}<div>${lines}</div><div class="sub">${clockLabel(minute)}${multiNote}</div>${liveBlock}</div>`
+}
+
+async function fetchStreetOutages(cityName, streetName) {
+  const url = new URL('/api/street-outages', location.origin)
+  url.searchParams.set('city', cityName)
+  url.searchParams.set('street', streetName)
+  const res = await fetch(url)
+  const data = await res.json().catch(() => null)
+  if (!res.ok || !data?.ok) {
+    const error = new Error(data?.error || `HTTP ${res.status}`)
+    error.blocked = Boolean(data?.blocked)
+    throw error
+  }
+  return data
+}
+
+function showFeaturePopup(feature, lngLat) {
+  const props = feature.properties || {}
+  const seq = ++popupSeq
+  if (activePopup) activePopup.remove()
+  clearOutageHighlight()
+
+  const popup = new maplibregl.Popup({ closeButton: false, maxWidth: '300px' })
     .setLngLat(lngLat)
-    .setHTML(
-      `<div class="popup"><b>${title}</b>${cityLine}<div>${lines}</div><div class="sub">${clockLabel(minute)}${multiNote}</div></div>`,
-    )
+    .setHTML(popupBaseHtml(feature, liveOutageHtml(null, props, { loading: true })))
     .addTo(map)
+  activePopup = popup
+  popup.on('close', () => {
+    if (activePopup === popup) activePopup = null
+    if (seq === popupSeq) clearOutageHighlight()
+  })
+
+  const cityName = props.city
+  const streetName = props.street
+  if (!cityName || !streetName) {
+    popup.setHTML(popupBaseHtml(feature, liveOutageHtml(null, props, { error: 'Немає міста/вулиці для запиту' })))
+    return
+  }
+
+  void fetchStreetOutages(cityName, streetName)
+    .then((payload) => {
+      if (seq !== popupSeq || activePopup !== popup) return
+      paintOutageHighlight(payload, props.placeId)
+      popup.setHTML(popupBaseHtml(feature, liveOutageHtml(payload, props)))
+    })
+    .catch((error) => {
+      if (seq !== popupSeq || activePopup !== popup) return
+      const message = error.blocked
+        ? 'ДТЕК зараз блокує запит (WAF)'
+        : error.message || 'Не вдалося взяти уточнення'
+      popup.setHTML(popupBaseHtml(feature, liveOutageHtml(null, props, { error: message })))
+    })
 }
 
 function toggleGroup(id) {
@@ -1069,6 +1228,29 @@ map.on('style.load', () => {
       'line-opacity': 0.75,
     },
   })
+  map.addSource('outage-hl', {
+    type: 'geojson',
+    data: { type: 'FeatureCollection', features: [] },
+  })
+  map.addLayer({
+    id: 'outage-hl-fill',
+    type: 'fill',
+    source: 'outage-hl',
+    paint: {
+      'fill-color': '#b45309',
+      'fill-opacity': 0.35,
+    },
+  })
+  map.addLayer({
+    id: 'outage-hl-line',
+    type: 'line',
+    source: 'outage-hl',
+    paint: {
+      'line-color': '#92400e',
+      'line-width': 2.4,
+      'line-opacity': 0.95,
+    },
+  })
   focusPlace(activePlaceId, { animate: false, persist: Boolean(storedPlaceId) })
   maybeDetectPlace()
   void syncVisiblePlaces().then(() => {
@@ -1090,7 +1272,12 @@ map.on('style.load', () => {
   const hitLayers = ['buildings', 'streets']
   map.on('click', (event) => {
     const feature = map.queryRenderedFeatures(event.point, { layers: hitLayers })[0]
-    if (!feature) return
+    if (!feature) {
+      if (activePopup) activePopup.remove()
+      activePopup = null
+      clearOutageHighlight()
+      return
+    }
     showFeaturePopup(feature, event.lngLat)
   })
   map.on('mousemove', (event) => {

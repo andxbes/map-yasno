@@ -1,0 +1,623 @@
+/**
+ * Live per-street outages from DTEK getHomeNum, for the map click proxy.
+ * Queries all compatible street-name aliases in a city (word-order / short forms).
+ * In-memory cache + in-flight coalesce (default 10 min) so many clients share one DTEK hit.
+ */
+import { randomBytes } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { loadEnvFile } from './load-env.mjs'
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+loadEnvFile(path.join(ROOT, 'config', 'serve.env'))
+
+const PAGE = 'https://www.dtek-dnem.com.ua/ua/shutdowns'
+const AJAX = 'https://www.dtek-dnem.com.ua/ua/ajax'
+const HTTP_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
+const COOKIE_FILE = path.join(ROOT, 'config', 'dtek.cookies')
+const CHECKPOINT = path.join(ROOT, 'data', 'checkpoint-dtek-dnem.json')
+
+const CACHE_MS = Math.max(
+  60_000,
+  Number(process.env.STREET_OUTAGE_CACHE_MS || 10 * 60_000),
+)
+/** How long to remember failures / WAF so clients cannot retry-storm upstream. */
+const NEGATIVE_CACHE_MS = Math.max(
+  15_000,
+  Number(process.env.STREET_OUTAGE_NEGATIVE_CACHE_MS || 60_000),
+)
+/** Cap parallel live getHomeNum walks (aliases across requests share this). */
+const MAX_UPSTREAM = Math.max(1, Number(process.env.STREET_OUTAGE_MAX_UPSTREAM || 2))
+const MAX_ALIASES = Math.max(1, Number(process.env.STREET_OUTAGE_MAX_ALIASES || 4))
+const MAX_CACHE_ENTRIES = Math.max(50, Number(process.env.STREET_OUTAGE_MAX_CACHE || 400))
+
+const STREET_TYPE_CANON = {
+  вулиця: 'вул',
+  вул: 'вул',
+  проспект: 'просп',
+  просп: 'просп',
+  провулок: 'пров',
+  пров: 'пров',
+  бульвар: 'бул',
+  бул: 'бул',
+  площа: 'пл',
+  пл: 'пл',
+  майдан: 'пл',
+  шосе: 'шосе',
+  набережна: 'наб',
+  наб: 'наб',
+  узвіз: 'узв',
+  узв: 'узв',
+  тупик: 'туп',
+  туп: 'туп',
+  проїзд: 'проїзд',
+  алея: 'алея',
+  квартал: 'квартал',
+}
+
+/** @type {Map<string, { at: number, ttl: number, payload?: object, error?: Error }>} */
+const cache = new Map()
+/** @type {Map<string, Promise<object>>} */
+const inflight = new Map()
+
+/** @type {DtekSession | null} */
+let session = null
+/** @type {{ at: number, streetsByCity: Record<string, string[]> } | null} */
+let streetBook = null
+
+let upstreamActive = 0
+/** @type {(() => void)[]} */
+const upstreamWait = []
+
+function acquireUpstream() {
+  if (upstreamActive < MAX_UPSTREAM) {
+    upstreamActive += 1
+    return Promise.resolve()
+  }
+  return new Promise((resolve) => {
+    upstreamWait.push(() => {
+      upstreamActive += 1
+      resolve()
+    })
+  })
+}
+
+function releaseUpstream() {
+  upstreamActive = Math.max(0, upstreamActive - 1)
+  const next = upstreamWait.shift()
+  if (next) next()
+}
+
+function pruneCache(now = Date.now()) {
+  for (const [key, entry] of cache) {
+    if (now - entry.at >= entry.ttl) cache.delete(key)
+  }
+  if (cache.size <= MAX_CACHE_ENTRIES) return
+  const oldest = [...cache.entries()].sort((a, b) => a[1].at - b[1].at)
+  for (const [key] of oldest.slice(0, cache.size - MAX_CACHE_ENTRIES)) {
+    cache.delete(key)
+  }
+}
+
+function rememberOk(key, payload) {
+  pruneCache()
+  cache.set(key, { at: Date.now(), ttl: CACHE_MS, payload })
+}
+
+function rememberErr(key, error) {
+  pruneCache()
+  cache.set(key, { at: Date.now(), ttl: NEGATIVE_CACHE_MS, error })
+}
+
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms))
+}
+
+function normName(value) {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/['’ʼ`]/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function streetParts(value) {
+  let text = String(value || '')
+    .toLowerCase()
+    .replace(/['’ʼ`]/g, "'")
+  text = text.replace(/(\d+)\s*-\s*([йяєї])/gu, '$1$2')
+  text = text.replace(/[-./]+/g, ' ')
+  text = text.replace(/[^\p{L}\p{N}\s']/gu, ' ')
+  const raw = text
+    .split(/\s+/)
+    .map((word) => word.replace(/'/g, ''))
+    .filter(Boolean)
+
+  let type = ''
+  const words = []
+  for (const word of raw) {
+    if (STREET_TYPE_CANON[word]) {
+      if (!type) type = STREET_TYPE_CANON[word]
+      continue
+    }
+    if (word === 'ім' || word === 'імені') continue
+    words.push(word)
+  }
+
+  const ordinals = words
+    .filter((word) => /^\d+[йяєї]?$/u.test(word))
+    .map((word) => word.replace(/[яєї]/u, 'й'))
+    .sort()
+    .join('|')
+  const stems = [
+    ...new Set(
+      words
+        .filter((word) => !/^\d+[йяєї]?$/u.test(word))
+        .map((word) =>
+          word
+            .replace(/(ського|ському|ською|ський|ська|ське)$/u, 'ськ')
+            .replace(/(цького|цькому|цькою|цький|цька|цьке)$/u, 'цьк')
+            .replace(/(ого|ому|ою|ої|ий|ій|а|я|е|у|і)$/u, ''),
+        )
+        .filter((word) => word.length >= 3),
+    ),
+  ].sort((a, b) => a.localeCompare(b, 'uk'))
+
+  return { type, ordinals, stems }
+}
+
+function streetsCompatible(a, b) {
+  if (a.ordinals !== b.ordinals) return false
+  if (!a.stems.length || !b.stems.length) return false
+  if (a.type && b.type && a.type !== b.type) return false
+  const [small, big] = a.stems.length <= b.stems.length ? [a.stems, b.stems] : [b.stems, a.stems]
+  const bigSet = new Set(big)
+  return small.every((stem) => bigSet.has(stem))
+}
+
+function normStreet(value) {
+  const { type, ordinals, stems } = streetParts(value)
+  return [type, ordinals, ...stems].filter(Boolean).join(' ')
+}
+
+function parseCookieHeader(raw) {
+  /** @type {Map<string, string>} */
+  const jar = new Map()
+  for (const part of String(raw || '').split(';')) {
+    const trimmed = part.trim()
+    if (!trimmed || trimmed.startsWith('#')) continue
+    const eq = trimmed.indexOf('=')
+    if (eq <= 0) continue
+    jar.set(trimmed.slice(0, eq).trim(), trimmed.slice(eq + 1).trim())
+  }
+  return jar
+}
+
+async function loadBrowserCookieHeader() {
+  const fromEnv = String(process.env.DTEK_COOKIE || '').trim()
+  if (fromEnv) return { source: 'DTEK_COOKIE', header: fromEnv }
+  try {
+    const lines = (await readFile(COOKIE_FILE, 'utf8'))
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line && !line.startsWith('#'))
+    const header = lines.join('; ').trim()
+    if (header) return { source: path.relative(ROOT, COOKIE_FILE), header }
+  } catch {
+    // optional
+  }
+  return null
+}
+
+function extractYiiCsrf(cookieValue) {
+  const match = /i:1;s:\d+:"([^"]+)"/.exec(decodeURIComponent(cookieValue || ''))
+  return match?.[1] || null
+}
+
+function maskYiiCsrf(token) {
+  const raw = Buffer.from(token, 'utf8')
+  const mask = randomBytes(raw.length)
+  const xored = Buffer.alloc(raw.length)
+  for (let i = 0; i < raw.length; i += 1) xored[i] = mask[i] ^ raw[i]
+  return Buffer.concat([mask, xored])
+    .toString('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/g, '')
+}
+
+function readSetCookies(res) {
+  if (typeof res.headers.getSetCookie === 'function') return res.headers.getSetCookie()
+  const one = res.headers.get('set-cookie')
+  return one ? [one] : []
+}
+
+function looksLikeWafBody(text) {
+  const sample = String(text || '').slice(0, 400)
+  return /incapsula|imperva|_Incapsula_Resource|Access Denied|Error 15/i.test(sample)
+}
+
+class DtekSession {
+  constructor() {
+    this.jar = new Map()
+    this.csrfRaw = null
+    this.ready = false
+  }
+
+  reset() {
+    this.jar.clear()
+    this.csrfRaw = null
+    this.ready = false
+  }
+
+  async seedFromEnv() {
+    this.reset()
+    const seeded = await loadBrowserCookieHeader()
+    if (!seeded) return null
+    for (const [name, value] of parseCookieHeader(seeded.header)) {
+      this.jar.set(name, value)
+    }
+    this.syncCsrfFromJar()
+    return seeded
+  }
+
+  async ensure() {
+    if (this.ready && this.csrfRaw) return
+    await this.seedFromEnv()
+    await this.bootstrapCsrf()
+    this.ready = true
+  }
+
+  syncCsrfFromJar() {
+    const csrfCookie = [...this.jar.entries()].find(([name]) => name.startsWith('_csrf'))
+    if (!csrfCookie) return
+    const extracted = extractYiiCsrf(csrfCookie[1])
+    if (extracted) this.csrfRaw = extracted
+  }
+
+  /**
+   * Never keep Set-Cookie from WAF/captcha pages — they poison later AJAX
+   * (same rule as dump-dtek warmup).
+   */
+  absorbCookies(res, { body = '' } = {}) {
+    if (res.status === 403 || looksLikeWafBody(body)) return
+    for (const raw of readSetCookies(res)) {
+      const part = String(raw).split(';')[0]
+      const eq = part.indexOf('=')
+      if (eq === -1) continue
+      this.jar.set(part.slice(0, eq).trim(), part.slice(eq + 1).trim())
+    }
+    this.syncCsrfFromJar()
+  }
+
+  cookieHeader() {
+    return [...this.jar.entries()].map(([key, value]) => `${key}=${value}`).join('; ')
+  }
+
+  async bootstrapCsrf() {
+    const res = await fetch(AJAX, {
+      method: 'POST',
+      headers: {
+        'User-Agent': HTTP_UA,
+        Accept: 'application/json, text/javascript, */*; q=0.01',
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+        'X-Requested-With': 'XMLHttpRequest',
+        Cookie: this.cookieHeader(),
+        Referer: PAGE,
+        Origin: 'https://www.dtek-dnem.com.ua',
+      },
+      body: new URLSearchParams({ method: 'getStreets' }),
+      signal: AbortSignal.timeout(30000),
+    })
+    const text = await res.text()
+    if (res.status === 403 || looksLikeWafBody(text)) {
+      const error = new Error(`dtek blocked during CSRF (HTTP ${res.status})`)
+      error.code = 'DTEK_BLOCKED'
+      throw error
+    }
+    this.absorbCookies(res, { body: text })
+    if (!this.csrfRaw) {
+      const error = new Error('dtek CSRF cookie missing after bootstrap')
+      error.code = 'DTEK_BLOCKED'
+      throw error
+    }
+    let json = null
+    try {
+      json = JSON.parse(text)
+    } catch {
+      json = null
+    }
+    if (json?.streets && typeof json.streets === 'object') {
+      streetBook = { at: Date.now(), streetsByCity: json.streets }
+    }
+  }
+
+  async rawPost(method, fields) {
+    const token = this.csrfRaw ? maskYiiCsrf(this.csrfRaw) : null
+    if (!token) throw new Error('dtek: no CSRF token')
+    const body = new URLSearchParams()
+    body.set('method', method)
+    body.set('_csrf', token)
+    for (const [index, field] of fields.entries()) {
+      body.append(`data[${index}][name]`, field.name)
+      body.append(`data[${index}][value]`, field.value ?? '')
+    }
+    const res = await fetch(AJAX, {
+      method: 'POST',
+      headers: {
+        'User-Agent': HTTP_UA,
+        Accept: 'application/json, text/javascript, */*; q=0.01',
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+        'X-Requested-With': 'XMLHttpRequest',
+        'X-CSRF-Token': token,
+        Cookie: this.cookieHeader(),
+        Referer: PAGE,
+        Origin: 'https://www.dtek-dnem.com.ua',
+      },
+      body,
+      signal: AbortSignal.timeout(60000),
+    })
+    const text = await res.text()
+    this.absorbCookies(res, { body: text })
+    let json = null
+    try {
+      json = JSON.parse(text)
+    } catch {
+      json = null
+    }
+    return { status: res.status, json, text: json ? '' : text.slice(0, 180) }
+  }
+
+  async post(method, fields, { allowFail = false } = {}) {
+    await sleep(200)
+    let answer = await this.rawPost(method, fields)
+    if (answer.status === 400 || answer.status === 403 || looksLikeWafBody(answer.text)) {
+      // Fresh seed — do not reuse a jar that may already contain WAF crumbs.
+      await this.seedFromEnv()
+      await this.bootstrapCsrf()
+      this.ready = true
+      await sleep(200)
+      answer = await this.rawPost(method, fields)
+      if (answer.status === 403 || looksLikeWafBody(answer.text)) {
+        this.reset()
+        const error = new Error(`dtek blocked on ${method} (HTTP ${answer.status})`)
+        error.code = 'DTEK_BLOCKED'
+        throw error
+      }
+    }
+    if (!answer?.json?.result) {
+      if (allowFail) return null
+      const detail = answer?.json ? JSON.stringify(answer.json).slice(0, 180) : answer?.text
+      const error = new Error(`ajax ${method} HTTP ${answer?.status} ${detail}`)
+      error.status = answer?.status
+      throw error
+    }
+    return answer.json
+  }
+}
+
+async function getSession() {
+  if (!session) session = new DtekSession()
+  try {
+    await session.ensure()
+  } catch (error) {
+    session.reset()
+    throw error
+  }
+  return session
+}
+
+async function loadStreetBook() {
+  if (streetBook && Date.now() - streetBook.at < CACHE_MS) return streetBook.streetsByCity
+  try {
+    const checkpoint = JSON.parse(await readFile(CHECKPOINT, 'utf8'))
+    if (checkpoint?.streetsByCity && typeof checkpoint.streetsByCity === 'object') {
+      streetBook = { at: Date.now(), streetsByCity: checkpoint.streetsByCity }
+      return streetBook.streetsByCity
+    }
+  } catch {
+    // fall through to live getStreets
+  }
+  const s = await getSession()
+  const answer = await s.post('getStreets', [])
+  const streets = answer?.streets
+  if (!streets || typeof streets !== 'object') {
+    throw new Error('dtek getStreets returned no street book')
+  }
+  streetBook = { at: Date.now(), streetsByCity: streets }
+  return streets
+}
+
+function resolveCityKey(streetsByCity, city) {
+  const needle = normName(city)
+  if (!needle) return null
+  const names = Object.keys(streetsByCity)
+  const exact = names.find((name) => normName(name) === needle)
+  if (exact) return exact
+  const loose = names.filter((name) => {
+    const n = normName(name)
+    return n.includes(needle) || needle.includes(n)
+  })
+  if (loose.length === 1) return loose[0]
+  // Prefer м./смт. form when several match.
+  const ranked = loose.sort((a, b) => a.length - b.length)
+  return ranked[0] || null
+}
+
+function resolveStreetAliases(cityStreets, street) {
+  const wanted = streetParts(street)
+  const exact = cityStreets.filter((name) => normName(name) === normName(street))
+  const compatible = cityStreets.filter((name) => streetsCompatible(wanted, streetParts(name)))
+  // Only names from DTEK street book — never free-form upstream probes.
+  return [...new Set([...exact, ...compatible])].slice(0, MAX_ALIASES)
+}
+
+function housesFromAnswer(answer) {
+  const data = answer?.data
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return []
+  const keys = Object.keys(data)
+  if (keys.length === 1 && keys[0] === '-') return []
+  return keys.map((house) => {
+    const row = data[house] ?? {}
+    const groups = Array.isArray(row.sub_type_reason)
+      ? row.sub_type_reason.filter(Boolean)
+      : []
+    const subType = row.sub_type || ''
+    const start = row.start_date || ''
+    const end = row.end_date || ''
+    return {
+      house: String(house),
+      groups,
+      subType: subType || null,
+      start: start || null,
+      end: end || null,
+      type: row.type || null,
+      active: Boolean(subType || start || end),
+    }
+  })
+}
+
+function mergeHouse(prev, next) {
+  if (!prev) return next
+  // Prefer the row that carries a live outage banner.
+  if (next.active && !prev.active) return next
+  if (prev.active && !next.active) return prev
+  // Prefer richer group list.
+  if ((next.groups?.length || 0) > (prev.groups?.length || 0)) return next
+  return prev
+}
+
+async function fetchLiveStreet(cityKey, streetName) {
+  await acquireUpstream()
+  try {
+    const s = await getSession()
+    const answer = await s.post(
+      'getHomeNum',
+      [
+        { name: 'city', value: cityKey },
+        { name: 'street', value: streetName },
+        { name: 'house_num', value: '' },
+        { name: 'updateFact', value: '' },
+      ],
+      { allowFail: true },
+    )
+    if (!answer) return { houses: [], updateTimestamp: null }
+    return {
+      houses: housesFromAnswer(answer),
+      updateTimestamp: answer.updateTimestamp || null,
+    }
+  } finally {
+    releaseUpstream()
+  }
+}
+
+function cacheKey(city, street) {
+  return `${normName(city)}\n${normStreet(street)}`
+}
+
+/**
+ * @param {string} city DTEK city label (e.g. м. Кам’янське)
+ * @param {string} street street as on the map / DTEK
+ */
+export async function getStreetOutages(city, street) {
+  const cityIn = String(city || '').trim()
+  const streetIn = String(street || '').trim()
+  if (!cityIn || !streetIn) {
+    const error = new Error('city and street are required')
+    error.status = 400
+    throw error
+  }
+
+  const key = cacheKey(cityIn, streetIn)
+  const hit = cache.get(key)
+  if (hit && Date.now() - hit.at < hit.ttl) {
+    if (hit.error) throw hit.error
+    return {
+      ...hit.payload,
+      cached: true,
+      cacheAgeSec: Math.round((Date.now() - hit.at) / 1000),
+      cacheTtlSec: Math.round(hit.ttl / 1000),
+    }
+  }
+
+  if (inflight.has(key)) return inflight.get(key)
+
+  const job = (async () => {
+    try {
+      const streetsByCity = await loadStreetBook()
+      const cityKey = resolveCityKey(streetsByCity, cityIn)
+      if (!cityKey) {
+        const error = new Error(`unknown city: ${cityIn}`)
+        error.status = 404
+        rememberErr(key, error)
+        throw error
+      }
+      const cityStreets = Array.isArray(streetsByCity[cityKey]) ? streetsByCity[cityKey] : []
+      const aliases = resolveStreetAliases(cityStreets, streetIn)
+      if (!aliases.length) {
+        const error = new Error(`unknown street in city: ${streetIn}`)
+        error.status = 404
+        rememberErr(key, error)
+        throw error
+      }
+
+      /** @type {Map<string, object>} */
+      const byHouse = new Map()
+      let updateTimestamp = null
+      const queried = []
+      for (const alias of aliases) {
+        // Throws DTEK_BLOCKED on WAF — stops the alias loop immediately.
+        const live = await fetchLiveStreet(cityKey, alias)
+        queried.push(alias)
+        if (live.updateTimestamp) updateTimestamp = live.updateTimestamp
+        for (const row of live.houses) {
+          byHouse.set(row.house, mergeHouse(byHouse.get(row.house), row))
+        }
+      }
+
+      const houses = Object.fromEntries(
+        [...byHouse.entries()].sort((a, b) =>
+          a[0].localeCompare(b[0], 'uk', { numeric: true }),
+        ),
+      )
+      const activeCount = Object.values(houses).filter((row) => row.active).length
+      const payload = {
+        ok: true,
+        city: cityKey,
+        street: streetIn,
+        aliases: queried,
+        updateTimestamp,
+        fetchedAt: new Date().toISOString(),
+        houseCount: Object.keys(houses).length,
+        activeCount,
+        houses,
+        cacheTtlSec: Math.round(CACHE_MS / 1000),
+      }
+      rememberOk(key, payload)
+      return { ...payload, cached: false, cacheAgeSec: 0 }
+    } catch (error) {
+      if (error?.code === 'DTEK_BLOCKED' || error?.status >= 500) {
+        rememberErr(key, error)
+      }
+      throw error
+    }
+  })()
+
+  inflight.set(key, job)
+  try {
+    return await job
+  } finally {
+    inflight.delete(key)
+  }
+}
+
+export function streetOutageCacheInfo() {
+  return {
+    entries: cache.size,
+    ttlMs: CACHE_MS,
+    negativeTtlMs: NEGATIVE_CACHE_MS,
+    maxUpstream: MAX_UPSTREAM,
+  }
+}

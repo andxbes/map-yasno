@@ -503,6 +503,34 @@ body {
 .popup b { font-size: 15px; }
 .popup .sub { color: var(--muted); }
 
+.popup .live-outage {
+  margin-top: 8px;
+  padding: 8px 9px;
+  border-radius: 8px;
+  background: #fff7ed;
+  border: 1px solid #fdba74;
+  color: #9a3412;
+}
+
+.popup .live-outage .live-title {
+  font-weight: 650;
+  margin-bottom: 2px;
+}
+
+.popup .live-outage.loading,
+.popup .live-outage.muted {
+  background: #f5f5f4;
+  border-color: var(--line);
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.popup .live-outage.err {
+  background: #fef2f2;
+  border-color: #fecaca;
+  color: #991b1b;
+}
+
 @media (max-width: 800px) {
   body {
     display: block;
