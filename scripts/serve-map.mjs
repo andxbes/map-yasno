@@ -340,6 +340,7 @@ const server = createServer(async (req, res) => {
         ok: false,
         error: error?.message || 'street outages unavailable',
         blocked: error?.code === 'DTEK_BLOCKED',
+        geoBlocked: Boolean(error?.geo),
       })
       res.writeHead(status, {
         'Content-Type': 'application/json; charset=utf-8',

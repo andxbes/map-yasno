@@ -1216,6 +1216,7 @@ async function fetchStreetOutages(cityName, streetName) {
   if (!res.ok || !data?.ok) {
     const error = new Error(data?.error || `HTTP ${res.status}`)
     error.blocked = Boolean(data?.blocked)
+    error.geoBlocked = Boolean(data?.geoBlocked)
     throw error
   }
   return data
@@ -1256,9 +1257,11 @@ function showFeaturePopup(feature, lngLat) {
     })
     .catch((error) => {
       if (seq !== popupSeq || activePopup !== popup) return
-      const message = error.blocked
-        ? 'ДТЕК зараз блокує запит (WAF)'
-        : error.message || 'Не вдалося взяти уточнення'
+      const message = error.geoBlocked
+        ? 'ДТЕК блокує IP сервера (Imperva Error 15 / geo) — не порт карти'
+        : error.blocked
+          ? 'ДТЕК зараз блокує запит (WAF)'
+          : error.message || 'Не вдалося взяти уточнення'
       popup.setHTML(popupBaseHtml(feature, liveOutageHtml(null, props, { error: message })))
     })
 }

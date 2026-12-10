@@ -16,6 +16,8 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { dtekHttpsRequest } from './dtek-http.mjs'
+import { classifyDtekBlock, looksLikeGeoBlock, looksLikeWafBody } from './dtek-waf.mjs'
 import { loadEnvFile } from './load-env.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -35,7 +37,17 @@ function sleep(ms) {
 }
 
 function looksLikeWaf(text) {
-  return /incapsula|imperva|_Incapsula_Resource|Access Denied|Error 15/i.test(String(text || ''))
+  return looksLikeWafBody(text) || looksLikeGeoBlock(text)
+}
+
+function geoBlockHint(extra = '') {
+  return (
+    `Imperva Error 15 = geo/IP policy on THIS machine's public IP (not map PORT 4173/1234).\n` +
+    `Browser on another network may open dtek fine while Node/Playwright here get 403.\n` +
+    `Fix: open https://www.dtek-dnem.com.ua/ua/shutdowns in a working browser → DevTools → Cookie,\n` +
+    `paste into config/serve.env as DTEK_COOKIE="…", then npm run dump:schedule.\n` +
+    (extra ? `${extra}\n` : '')
+  )
 }
 
 function quoteEnvValue(value) {
@@ -53,19 +65,16 @@ function upsertServeEnv(key, value) {
   writeFileSync(SERVE_ENV_PATH, text.endsWith('\n') ? text : `${text}\n`)
 }
 
-function readSetCookies(res) {
-  if (typeof res.headers.getSetCookie === 'function') return res.headers.getSetCookie()
-  const one = res.headers.get('set-cookie')
-  return one ? [one] : []
-}
-
 /** @param {Map<string, string>} jar */
-function absorbSetCookies(jar, res) {
-  for (const raw of readSetCookies(res)) {
+function absorbSetCookies(jar, setCookies, { status = 0, body = '' } = {}) {
+  if (classifyDtekBlock(body, status).waf) return
+  for (const raw of setCookies || []) {
     const part = String(raw).split(';')[0]
     const eq = part.indexOf('=')
     if (eq <= 0) continue
-    jar.set(part.slice(0, eq).trim(), part.slice(eq + 1).trim())
+    const name = part.slice(0, eq).trim()
+    if (/^(visid_incap_|incap_ses_|nlbi_|incap_wrt_)/i.test(name)) continue
+    jar.set(name, part.slice(eq + 1).trim())
   }
 }
 
@@ -97,23 +106,31 @@ function finishWrite(header, source, names) {
 
 /** Probe getStreets with a Cookie header; return ok + status. */
 async function probeAjax(cookieHeader) {
-  const res = await fetch(AJAX, {
+  const headers = {
+    'User-Agent': HTTP_UA,
+    Accept: 'application/json, text/javascript, */*; q=0.01',
+    'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+    'X-Requested-With': 'XMLHttpRequest',
+    Referer: PAGE,
+    Origin: 'https://www.dtek-dnem.com.ua',
+  }
+  if (cookieHeader) headers.Cookie = cookieHeader
+  const res = await dtekHttpsRequest(AJAX, {
     method: 'POST',
-    headers: {
-      'User-Agent': HTTP_UA,
-      Accept: 'application/json, text/javascript, */*; q=0.01',
-      'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-      'X-Requested-With': 'XMLHttpRequest',
-      Cookie: cookieHeader,
-      Referer: PAGE,
-      Origin: 'https://www.dtek-dnem.com.ua',
-    },
+    headers,
     body: new URLSearchParams({ method: 'getStreets' }),
-    signal: AbortSignal.timeout(30_000),
+    timeoutMs: 30_000,
   })
-  const text = await res.text()
-  const ok = res.status !== 403 && !looksLikeWaf(text) && /"result"\s*:\s*true|"streets"/i.test(text)
-  return { ok, status: res.status, sample: text.slice(0, 160), setCookies: readSetCookies(res) }
+  const text = res.text
+  const block = classifyDtekBlock(text, res.status)
+  const ok = !block.waf && /"result"\s*:\s*true|"streets"/i.test(text)
+  return {
+    ok,
+    status: res.status,
+    geo: block.geo,
+    sample: text.slice(0, 200),
+    setCookies: res.setCookies,
+  }
 }
 
 /**
@@ -121,25 +138,31 @@ async function probeAjax(cookieHeader) {
  * @returns {Promise<{ header: string, names: string } | null>}
  */
 async function tryNodeCookies() {
-  console.log('dump:cookies → try Node fetch first…')
+  console.log('dump:cookies → try Node https first…')
   /** @type {Map<string, string>} */
   const jar = new Map()
 
   try {
-    const pageRes = await fetch(PAGE, {
+    const pageRes = await dtekHttpsRequest(PAGE, {
+      method: 'GET',
       headers: {
         'User-Agent': HTTP_UA,
         Accept: 'text/html,application/xhtml+xml',
-        'Accept-Language': 'uk-UA,uk;q=0.9',
       },
-      redirect: 'follow',
-      signal: AbortSignal.timeout(30_000),
+      timeoutMs: 30_000,
     })
-    const pageText = await pageRes.text()
-    if (pageRes.status === 403 || looksLikeWaf(pageText)) {
-      console.warn(`Node: HTML WAF/403 (HTTP ${pageRes.status}) — skip page cookies`)
+    const block = classifyDtekBlock(pageRes.text, pageRes.status)
+    if (block.waf) {
+      console.warn(
+        `Node: HTML WAF/403 (HTTP ${pageRes.status}` +
+          `${block.geo ? ', Error 15 geo/IP' : ''}) — skip page cookies`,
+      )
+      if (block.geo) console.warn(geoBlockHint().trim())
     } else {
-      absorbSetCookies(jar, pageRes)
+      absorbSetCookies(jar, pageRes.setCookies, {
+        status: pageRes.status,
+        body: pageRes.text,
+      })
       console.log(`Node: HTML ok, cookies so far: ${[...jar.keys()].join(', ') || '∅'}`)
     }
   } catch (error) {
@@ -147,24 +170,33 @@ async function tryNodeCookies() {
   }
 
   try {
-    const bootRes = await fetch(AJAX, {
+    const headers = {
+      'User-Agent': HTTP_UA,
+      Accept: 'application/json, text/javascript, */*; q=0.01',
+      'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+      'X-Requested-With': 'XMLHttpRequest',
+      Referer: PAGE,
+      Origin: 'https://www.dtek-dnem.com.ua',
+    }
+    const cookie = cookieHeaderFromJar(jar)
+    if (cookie) headers.Cookie = cookie
+    const bootRes = await dtekHttpsRequest(AJAX, {
       method: 'POST',
-      headers: {
-        'User-Agent': HTTP_UA,
-        Accept: 'application/json, text/javascript, */*; q=0.01',
-        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-        'X-Requested-With': 'XMLHttpRequest',
-        Cookie: cookieHeaderFromJar(jar),
-        Referer: PAGE,
-        Origin: 'https://www.dtek-dnem.com.ua',
-      },
+      headers,
       body: new URLSearchParams({ method: 'getStreets' }),
-      signal: AbortSignal.timeout(30_000),
+      timeoutMs: 30_000,
     })
-    const bootText = await bootRes.text()
-    absorbSetCookies(jar, bootRes)
-    if (bootRes.status === 403 || looksLikeWaf(bootText)) {
-      console.warn(`Node: AJAX bootstrap blocked (HTTP ${bootRes.status})`)
+    const bootBlock = classifyDtekBlock(bootRes.text, bootRes.status)
+    absorbSetCookies(jar, bootRes.setCookies, {
+      status: bootRes.status,
+      body: bootRes.text,
+    })
+    if (bootBlock.waf) {
+      console.warn(
+        `Node: AJAX bootstrap blocked (HTTP ${bootRes.status}` +
+          `${bootBlock.geo ? ', Error 15 geo/IP' : ''})`,
+      )
+      if (bootBlock.geo) console.warn(geoBlockHint().trim())
       return null
     }
     if (!jarHasCsrf(jar)) {
@@ -178,16 +210,15 @@ async function tryNodeCookies() {
 
   const header = cookieHeaderFromJar(jar)
   const probe = await probeAjax(header)
-  // Merge any new Set-Cookie from probe
-  for (const raw of probe.setCookies) {
-    const part = String(raw).split(';')[0]
-    const eq = part.indexOf('=')
-    if (eq > 0) jar.set(part.slice(0, eq).trim(), part.slice(eq + 1).trim())
-  }
+  absorbSetCookies(jar, probe.setCookies, {
+    status: probe.status,
+    body: probe.sample,
+  })
   const finalHeader = cookieHeaderFromJar(jar)
 
   if (!probe.ok) {
     console.warn(`Node: AJAX probe failed (HTTP ${probe.status}) ${probe.sample}`)
+    if (probe.geo) console.warn(geoBlockHint().trim())
     return null
   }
 
@@ -209,22 +240,10 @@ async function loadPlaywright() {
   }
 }
 
-async function pageLooksBlocked(page) {
-  try {
-    const sample = await page.evaluate(() => {
-      const text = document.body?.innerText || ''
-      const html = document.documentElement?.innerHTML || ''
-      return `${text}\n${html}`.slice(0, 2000)
-    })
-    return looksLikeWaf(sample)
-  } catch {
-    return true
-  }
-}
-
 async function waitForSession(context, page) {
   const deadline = Date.now() + WAIT_MS
   let lastLog = 0
+  let geoHits = 0
   console.log(
     `waiting up to ${Math.round(WAIT_MS / 1000)}s for cookies (HttpOnly _csrf via Playwright API)…`,
   )
@@ -232,15 +251,33 @@ async function waitForSession(context, page) {
 
   while (Date.now() < deadline) {
     const cookies = await context.cookies('https://www.dtek-dnem.com.ua')
-    const blocked = await pageLooksBlocked(page)
+    const sample = await page
+      .evaluate(() => {
+        const text = document.body?.innerText || ''
+        const html = document.documentElement?.innerHTML || ''
+        return `${text}\n${html}`.slice(0, 2500)
+      })
+      .catch(() => '')
+    const geo = looksLikeGeoBlock(sample)
+    const blocked = looksLikeWaf(sample)
     const csrf = listHasCsrf(cookies)
     if (csrf && !blocked) return cookies
+
+    if (geo) {
+      geoHits += 1
+      if (geoHits >= 3) {
+        throw new Error(
+          `Imperva Error 15 (geo/IP) on this host — Playwright cannot clear it.\n${geoBlockHint()}`,
+        )
+      }
+    }
 
     if (Date.now() - lastLog > 5000) {
       lastLog = Date.now()
       const names = cookies.map((cookie) => cookie.name).join(', ') || '∅'
       console.log(
-        `… still waiting (csrf=${csrf ? 'yes' : 'no'}, waf=${blocked ? 'yes' : 'no'}, cookies: ${names})`,
+        `… still waiting (csrf=${csrf ? 'yes' : 'no'}, waf=${blocked ? 'yes' : 'no'}` +
+          `${geo ? ', Error15=yes' : ''}, cookies: ${names})`,
       )
     }
     await sleep(1000)
@@ -327,5 +364,8 @@ async function main() {
 
 main().catch((error) => {
   console.error(`dump:cookies failed: ${error.message || error}`)
+  if (looksLikeGeoBlock(String(error.message || ''))) {
+    console.error(geoBlockHint().trim())
+  }
   process.exit(1)
 })

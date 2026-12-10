@@ -7,6 +7,8 @@ import { randomBytes } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { dtekHttpsRequest } from './dtek-http.mjs'
+import { classifyDtekBlock, dtekBlockedError, looksLikeWafBody } from './dtek-waf.mjs'
 import { loadEnvFile } from './load-env.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -228,17 +230,6 @@ function maskYiiCsrf(token) {
     .replace(/=+$/g, '')
 }
 
-function readSetCookies(res) {
-  if (typeof res.headers.getSetCookie === 'function') return res.headers.getSetCookie()
-  const one = res.headers.get('set-cookie')
-  return one ? [one] : []
-}
-
-function looksLikeWafBody(text) {
-  const sample = String(text || '').slice(0, 400)
-  return /incapsula|imperva|_Incapsula_Resource|Access Denied|Error 15/i.test(sample)
-}
-
 class DtekSession {
   constructor() {
     this.jar = new Map()
@@ -278,16 +269,20 @@ class DtekSession {
   }
 
   /**
-   * Never keep Set-Cookie from WAF/captcha pages — they poison later AJAX
-   * (same rule as dump-dtek warmup).
+   * Skip WAF bodies entirely. On clean responses keep app cookies (_csrf etc.)
+   * but drop Imperva crumbs — sending unsolved incap_ses on the next AJAX
+   * gets an immediate 403 from this TLS fingerprint.
    */
-  absorbCookies(res, { body = '' } = {}) {
-    if (res.status === 403 || looksLikeWafBody(body)) return
-    for (const raw of readSetCookies(res)) {
+  absorbCookies(setCookies, { status = 0, body = '' } = {}) {
+    if (status === 403 || looksLikeWafBody(body)) return
+    for (const raw of setCookies || []) {
       const part = String(raw).split(';')[0]
       const eq = part.indexOf('=')
       if (eq === -1) continue
-      this.jar.set(part.slice(0, eq).trim(), part.slice(eq + 1).trim())
+      const name = part.slice(0, eq).trim()
+      const value = part.slice(eq + 1).trim()
+      if (/^(visid_incap_|incap_ses_|nlbi_|incap_wrt_)/i.test(name)) continue
+      this.jar.set(name, value)
     }
     this.syncCsrfFromJar()
   }
@@ -296,42 +291,98 @@ class DtekSession {
     return [...this.jar.entries()].map(([key, value]) => `${key}=${value}`).join('; ')
   }
 
+  ajaxHeaders(extra = {}) {
+    const headers = {
+      'User-Agent': HTTP_UA,
+      Accept: 'application/json, text/javascript, */*; q=0.01',
+      'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+      'X-Requested-With': 'XMLHttpRequest',
+      Referer: PAGE,
+      Origin: 'https://www.dtek-dnem.com.ua',
+      ...extra,
+    }
+    const cookie = this.cookieHeader()
+    if (cookie) headers.Cookie = cookie
+    return headers
+  }
+
   async bootstrapCsrf() {
-    const res = await fetch(AJAX, {
-      method: 'POST',
-      headers: {
-        'User-Agent': HTTP_UA,
-        Accept: 'application/json, text/javascript, */*; q=0.01',
-        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-        'X-Requested-With': 'XMLHttpRequest',
-        Cookie: this.cookieHeader(),
-        Referer: PAGE,
-        Origin: 'https://www.dtek-dnem.com.ua',
-      },
-      body: new URLSearchParams({ method: 'getStreets' }),
-      signal: AbortSignal.timeout(30000),
-    })
-    const text = await res.text()
-    if (res.status === 403 || looksLikeWafBody(text)) {
-      const error = new Error(`dtek blocked during CSRF (HTTP ${res.status})`)
-      error.code = 'DTEK_BLOCKED'
-      throw error
+    // Imperva may 403 a few times on OpenSSL TLS. Retry clean (no WAF crumbs).
+    // Yii often answers the first getStreets with HTTP 400 + Set-Cookie _csrf
+    // (no token yet) — that is success for cookie bootstrap, not a hard fail.
+    let lastBlocked = null
+    for (let attempt = 1; attempt <= 10; attempt += 1) {
+      // Always handshake without leftover challenge cookies.
+      for (const name of [...this.jar.keys()]) {
+        if (/^(visid_incap_|incap_ses_|nlbi_|incap_wrt_)/i.test(name)) {
+          this.jar.delete(name)
+        }
+      }
+      const res = await dtekHttpsRequest(AJAX, {
+        method: 'POST',
+        headers: this.ajaxHeaders(),
+        body: new URLSearchParams({ method: 'getStreets' }),
+        timeoutMs: 30_000,
+      })
+      const text = res.text
+      if (process.env.DTEK_DEBUG) {
+        console.error(
+          `csrf attempt ${attempt}: HTTP ${res.status}` +
+            ` waf=${looksLikeWafBody(text)}` +
+            ` set=${res.setCookies.map((c) => c.split('=')[0]).join(',')}`,
+        )
+      }
+      const bootBlock = classifyDtekBlock(text, res.status)
+      if (bootBlock.waf) {
+        lastBlocked = dtekBlockedError(
+          bootBlock.geo
+            ? `dtek geo/IP block Error 15 during CSRF (HTTP ${res.status})`
+            : `dtek blocked during CSRF (HTTP ${res.status})`,
+          { geo: bootBlock.geo },
+        )
+        await sleep(150 + Math.floor(Math.random() * 200))
+        continue
+      }
+      this.absorbCookies(res.setCookies, { status: res.status, body: text })
+      if (!this.csrfRaw) {
+        throw dtekBlockedError('dtek CSRF cookie missing after bootstrap')
+      }
+      let json = null
+      try {
+        json = JSON.parse(text)
+      } catch {
+        json = null
+      }
+      if (json?.streets && typeof json.streets === 'object') {
+        streetBook = { at: Date.now(), streetsByCity: json.streets }
+        return
+      }
+      // Got _csrf via 400/HTML — confirm immediately (any pause → Imperva 403).
+      const confirmed = await this.rawPost('getStreets', [])
+      if (process.env.DTEK_DEBUG) {
+        console.error(
+          `csrf confirm: HTTP ${confirmed.status}` +
+            ` waf=${looksLikeWafBody(confirmed.text)}` +
+            ` result=${Boolean(confirmed.json?.result)}`,
+        )
+      }
+      const confirmBlock = classifyDtekBlock(confirmed.text, confirmed.status)
+      if (confirmBlock.waf) {
+        lastBlocked = dtekBlockedError(
+          confirmBlock.geo
+            ? `dtek geo/IP block Error 15 during CSRF confirm (HTTP ${confirmed.status})`
+            : `dtek blocked during CSRF confirm (HTTP ${confirmed.status})`,
+          { geo: confirmBlock.geo },
+        )
+        this.csrfRaw = null
+        continue
+      }
+      if (confirmed.json?.streets && typeof confirmed.json.streets === 'object') {
+        streetBook = { at: Date.now(), streetsByCity: confirmed.json.streets }
+      }
+      return
     }
-    this.absorbCookies(res, { body: text })
-    if (!this.csrfRaw) {
-      const error = new Error('dtek CSRF cookie missing after bootstrap')
-      error.code = 'DTEK_BLOCKED'
-      throw error
-    }
-    let json = null
-    try {
-      json = JSON.parse(text)
-    } catch {
-      json = null
-    }
-    if (json?.streets && typeof json.streets === 'object') {
-      streetBook = { at: Date.now(), streetsByCity: json.streets }
-    }
+    throw lastBlocked || new Error('dtek blocked during CSRF')
   }
 
   async rawPost(method, fields) {
@@ -344,47 +395,58 @@ class DtekSession {
       body.append(`data[${index}][name]`, field.name)
       body.append(`data[${index}][value]`, field.value ?? '')
     }
-    const res = await fetch(AJAX, {
+    const res = await dtekHttpsRequest(AJAX, {
       method: 'POST',
-      headers: {
-        'User-Agent': HTTP_UA,
-        Accept: 'application/json, text/javascript, */*; q=0.01',
-        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-        'X-Requested-With': 'XMLHttpRequest',
-        'X-CSRF-Token': token,
-        Cookie: this.cookieHeader(),
-        Referer: PAGE,
-        Origin: 'https://www.dtek-dnem.com.ua',
-      },
+      headers: this.ajaxHeaders({ 'X-CSRF-Token': token }),
       body,
-      signal: AbortSignal.timeout(60000),
+      timeoutMs: 60_000,
     })
-    const text = await res.text()
-    this.absorbCookies(res, { body: text })
+    const text = res.text
+    this.absorbCookies(res.setCookies, { status: res.status, body: text })
     let json = null
     try {
       json = JSON.parse(text)
     } catch {
       json = null
     }
-    return { status: res.status, json, text: json ? '' : text.slice(0, 180) }
+    return {
+      status: res.status,
+      json,
+      // Keep enough prefix for WAF detection (_Incapsula_Resource is past ~200 chars).
+      text: json ? '' : text.slice(0, 400),
+      waf: res.status === 403 || looksLikeWafBody(text),
+    }
+  }
+
+  async refreshCsrf() {
+    this.reset()
+    const seeded = await loadBrowserCookieHeader()
+    if (seeded) {
+      for (const [name, value] of parseCookieHeader(seeded.header)) {
+        this.jar.set(name, value)
+      }
+      this.syncCsrfFromJar()
+    }
+    await this.bootstrapCsrf()
+    this.ready = true
   }
 
   async post(method, fields, { allowFail = false } = {}) {
-    await sleep(200)
+    // Keep upstream pacing light — long gaps after CSRF make Imperva re-challenge.
+    await sleep(50)
     let answer = await this.rawPost(method, fields)
     if (answer.status === 400 || answer.status === 403 || looksLikeWafBody(answer.text)) {
-      // Fresh seed — do not reuse a jar that may already contain WAF crumbs.
-      await this.seedFromEnv()
-      await this.bootstrapCsrf()
-      this.ready = true
-      await sleep(200)
+      await this.refreshCsrf()
       answer = await this.rawPost(method, fields)
-      if (answer.status === 403 || looksLikeWafBody(answer.text)) {
+      const block = classifyDtekBlock(answer.text, answer.status)
+      if (block.waf) {
         this.reset()
-        const error = new Error(`dtek blocked on ${method} (HTTP ${answer.status})`)
-        error.code = 'DTEK_BLOCKED'
-        throw error
+        throw dtekBlockedError(
+          block.geo
+            ? `dtek geo/IP block Error 15 on ${method} (HTTP ${answer.status})`
+            : `dtek blocked on ${method} (HTTP ${answer.status})`,
+          { geo: block.geo },
+        )
       }
     }
     if (!answer?.json?.result) {
@@ -421,6 +483,10 @@ async function loadStreetBook() {
     // fall through to live getStreets
   }
   const s = await getSession()
+  // bootstrapCsrf may already have filled streetBook via tokenized getStreets.
+  if (streetBook?.streetsByCity && Date.now() - streetBook.at < CACHE_MS) {
+    return streetBook.streetsByCity
+  }
   const answer = await s.post('getStreets', [])
   const streets = answer?.streets
   if (!streets || typeof streets !== 'object') {
