@@ -998,13 +998,52 @@ function normHouseClient(value) {
     .replace(/X/g, 'Х')
 }
 
+/** @type {Map<string, { feature: object, lng: number, lat: number }>} */
+let outageHouseIndex = new Map()
+
+function ringCentroid(ring) {
+  if (!Array.isArray(ring) || !ring.length) return null
+  let lng = 0
+  let lat = 0
+  let n = 0
+  for (const point of ring) {
+    if (!Array.isArray(point) || point.length < 2) continue
+    lng += point[0]
+    lat += point[1]
+    n += 1
+  }
+  if (!n) return null
+  return { lng: lng / n, lat: lat / n }
+}
+
+function featureCentroid(feature) {
+  const geometry = feature?.geometry
+  if (!geometry) return null
+  if (geometry.type === 'Polygon') return ringCentroid(geometry.coordinates?.[0])
+  if (geometry.type === 'MultiPolygon') return ringCentroid(geometry.coordinates?.[0]?.[0])
+  return null
+}
+
 function clearOutageHighlight() {
-  if (!mapReady || !map.getSource('outage-hl')) return
-  map.getSource('outage-hl').setData({ type: 'FeatureCollection', features: [] })
+  outageHouseIndex = new Map()
+  if (!mapReady) return
+  if (map.getSource('outage-hl')) {
+    map.getSource('outage-hl').setData({ type: 'FeatureCollection', features: [] })
+  }
+  if (map.getSource('outage-hl-labels')) {
+    map.getSource('outage-hl-labels').setData({ type: 'FeatureCollection', features: [] })
+  }
+}
+
+function activeOutageRows(payload) {
+  return Object.entries(payload?.houses || {})
+    .filter(([, row]) => row?.active)
+    .map(([house, row]) => ({ house, row }))
+    .sort((a, b) => String(a.house).localeCompare(String(b.house), 'uk', { numeric: true }))
 }
 
 function paintOutageHighlight(payload, placeId) {
-  if (!mapReady || !map.getSource('outage-hl')) return
+  if (!mapReady || !map.getSource('outage-hl')) return []
   const aliases = new Set((payload.aliases || []).map((name) => String(name)))
   const activeHouses = new Set()
   for (const [house, row] of Object.entries(payload.houses || {})) {
@@ -1012,7 +1051,7 @@ function paintOutageHighlight(payload, placeId) {
   }
   if (!aliases.size || !activeHouses.size) {
     clearOutageHighlight()
-    return
+    return []
   }
   const features = (city.features || []).filter((feature) => {
     const props = feature.properties || {}
@@ -1024,13 +1063,53 @@ function paintOutageHighlight(payload, placeId) {
   // One outline per building footprint (multi-group copies share geometry).
   const seen = new Set()
   const unique = []
+  const labels = []
+  outageHouseIndex = new Map()
   for (const feature of features) {
     const key = buildingKey(feature)
     if (seen.has(key)) continue
     seen.add(key)
     unique.push(feature)
+    const center = featureCentroid(feature)
+    const house = String(feature.properties?.house || '')
+    if (center && house) {
+      outageHouseIndex.set(normHouseClient(house), {
+        feature,
+        lng: center.lng,
+        lat: center.lat,
+      })
+      labels.push({
+        type: 'Feature',
+        geometry: { type: 'Point', coordinates: [center.lng, center.lat] },
+        properties: { house },
+      })
+    }
   }
   map.getSource('outage-hl').setData({ type: 'FeatureCollection', features: unique })
+  if (map.getSource('outage-hl-labels')) {
+    map.getSource('outage-hl-labels').setData({ type: 'FeatureCollection', features: labels })
+  }
+  return unique
+}
+
+function fitOutageHighlight(features) {
+  if (!mapReady || !features?.length) return
+  const bounds = new maplibregl.LngLatBounds()
+  for (const feature of features) extendBounds(bounds, feature.geometry)
+  if (bounds.isEmpty()) return
+  map.fitBounds(bounds, {
+    padding: features.length === 1 ? 100 : 72,
+    maxZoom: features.length === 1 ? 18 : 17,
+    duration: 700,
+  })
+}
+
+function focusOutageHouse(house) {
+  const hit = outageHouseIndex.get(normHouseClient(house))
+  if (!hit) return false
+  map.flyTo({ center: [hit.lng, hit.lat], zoom: Math.max(map.getZoom(), 18), essential: true })
+  showFeaturePopup(hit.feature, [hit.lng, hit.lat])
+  return true
 }
 
 function lookupLiveHouse(payload, house) {
@@ -1053,6 +1132,7 @@ function liveOutageHtml(payload, props, { loading = false, error = null } = {}) 
   }
   if (!payload) return ''
   const houseRow = props.house ? lookupLiveHouse(payload, props.house) : null
+  const active = activeOutageRows(payload)
   const parts = []
   if (houseRow?.active) {
     parts.push(
@@ -1066,6 +1146,23 @@ function liveOutageHtml(payload, props, { loading = false, error = null } = {}) 
     )
   } else if (props.house) {
     parts.push(`<div class="live-outage muted">Немає live-уточнення по цьому будинку (лише графік групи)</div>`)
+  }
+  if (active.length) {
+    const chips = active
+      .map(({ house, row }) => {
+        const onMap = outageHouseIndex.has(normHouseClient(house))
+        const title = escapeHtml(row.subType || 'уточнення')
+        const cls = onMap ? 'live-house' : 'live-house off-map'
+        const tip = onMap ? title : `${title} (немає контуру на карті)`
+        return `<button type="button" class="${cls}" data-outage-house="${escapeHtml(house)}" title="${tip}">${escapeHtml(house)}</button>`
+      })
+      .join('')
+    parts.push(
+      `<div class="live-outage houses">` +
+        `<div class="live-title">Аварійні / уточнення на вулиці</div>` +
+        `<div class="live-house-list">${chips}</div>` +
+        `</div>`,
+    )
   }
   const stamp = payload.updateTimestamp
     ? ` · ДТЕК ${escapeHtml(payload.updateTimestamp)}`
@@ -1150,8 +1247,12 @@ function showFeaturePopup(feature, lngLat) {
   void fetchStreetOutages(cityName, streetName)
     .then((payload) => {
       if (seq !== popupSeq || activePopup !== popup) return
-      paintOutageHighlight(payload, props.placeId)
+      const highlighted = paintOutageHighlight(payload, props.placeId)
       popup.setHTML(popupBaseHtml(feature, liveOutageHtml(payload, props)))
+      // Street click / multi-house: zoom so the live ones are actually visible.
+      if (highlighted.length && (props.kind === 'street' || !props.house || highlighted.length > 1)) {
+        fitOutageHighlight(highlighted)
+      }
     })
     .catch((error) => {
       if (seq !== popupSeq || activePopup !== popup) return
@@ -1232,13 +1333,17 @@ map.on('style.load', () => {
     type: 'geojson',
     data: { type: 'FeatureCollection', features: [] },
   })
+  map.addSource('outage-hl-labels', {
+    type: 'geojson',
+    data: { type: 'FeatureCollection', features: [] },
+  })
   map.addLayer({
     id: 'outage-hl-fill',
     type: 'fill',
     source: 'outage-hl',
     paint: {
-      'fill-color': '#b45309',
-      'fill-opacity': 0.35,
+      'fill-color': '#dc2626',
+      'fill-opacity': 0.45,
     },
   })
   map.addLayer({
@@ -1246,9 +1351,39 @@ map.on('style.load', () => {
     type: 'line',
     source: 'outage-hl',
     paint: {
-      'line-color': '#92400e',
-      'line-width': 2.4,
-      'line-opacity': 0.95,
+      'line-color': '#7f1d1d',
+      'line-width': 3.2,
+      'line-opacity': 1,
+    },
+  })
+  map.addLayer({
+    id: 'outage-hl-dot',
+    type: 'circle',
+    source: 'outage-hl-labels',
+    paint: {
+      'circle-radius': 7,
+      'circle-color': '#fecaca',
+      'circle-stroke-color': '#7f1d1d',
+      'circle-stroke-width': 2,
+    },
+  })
+  map.addLayer({
+    id: 'outage-hl-text',
+    type: 'symbol',
+    source: 'outage-hl-labels',
+    layout: {
+      'text-field': ['get', 'house'],
+      'text-size': 12,
+      'text-font': ['Noto Sans Bold', 'Open Sans Bold', 'Arial Unicode MS Bold'],
+      'text-offset': [0, 1.15],
+      'text-anchor': 'top',
+      'text-allow-overlap': true,
+      'text-ignore-placement': true,
+    },
+    paint: {
+      'text-color': '#7f1d1d',
+      'text-halo-color': '#fff7ed',
+      'text-halo-width': 1.6,
     },
   })
   focusPlace(activePlaceId, { animate: false, persist: Boolean(storedPlaceId) })
@@ -1414,6 +1549,14 @@ searchInput.addEventListener('keydown', (event) => {
 })
 
 document.addEventListener('click', (event) => {
+  const outageBtn = event.target.closest('[data-outage-house]')
+  if (outageBtn) {
+    event.preventDefault()
+    event.stopPropagation()
+    const house = outageBtn.getAttribute('data-outage-house')
+    if (house && !outageBtn.classList.contains('off-map')) focusOutageHouse(house)
+    return
+  }
   if (event.target.closest('.search-wrap')) return
   hideSearchSuggest()
 })

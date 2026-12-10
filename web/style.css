@@ -531,6 +531,42 @@ body {
   color: #991b1b;
 }
 
+.popup .live-outage.houses {
+  background: #fef2f2;
+  border-color: #fca5a5;
+  color: #7f1d1d;
+}
+
+.popup .live-house-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.popup .live-house {
+  appearance: none;
+  border: 1px solid #b91c1c;
+  background: #fff;
+  color: #7f1d1d;
+  border-radius: 6px;
+  padding: 2px 7px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.popup .live-house:hover {
+  background: #fee2e2;
+}
+
+.popup .live-house.off-map {
+  border-style: dashed;
+  opacity: 0.7;
+  cursor: default;
+}
+
 @media (max-width: 800px) {
   body {
     display: block;
