@@ -11,6 +11,7 @@
  * Bind / Host (default = localhost only):
  *   PORT=4173
  *   PUBLIC_HOST=map.example.com   # or IP; comma-separated; also DOMAIN=
+ *   PUBLIC_PORT=1234              # external port if NAT/forward ≠ PORT
  *   BIND=0.0.0.0                  # optional; auto 0.0.0.0 when PUBLIC_HOST set
  *   ALLOWED_HOSTS=*               # skip Host check (override)
  *
@@ -42,6 +43,8 @@ const DUMP_JSON = path.join(ROOT, 'data', 'dtek-dnem.json')
 const META_JSON = path.join(ROOT, 'data', 'schedule-meta.json')
 const FETCH_STATUS_JSON = path.join(ROOT, 'data', 'schedule-fetch.json')
 const PORT = Number(process.env.PORT || 4173)
+/** When router forwards :1234 → listen PORT, set PUBLIC_PORT=1234 (Host allowlist). */
+const PUBLIC_PORT = Number(process.env.PUBLIC_PORT || 0) || 0
 const PUBLIC_HOSTS = String(process.env.PUBLIC_HOST || process.env.DOMAIN || '')
   .split(',')
   .map((value) => value.trim().toLowerCase())
@@ -83,6 +86,7 @@ function hostVariants(host) {
   const out = new Set([value])
   if (!value.includes(':') && !value.startsWith('[')) {
     out.add(`${value}:${PORT}`)
+    if (PUBLIC_PORT && PUBLIC_PORT !== PORT) out.add(`${value}:${PUBLIC_PORT}`)
   }
   return [...out]
 }
@@ -411,8 +415,14 @@ server.listen(PORT, BIND, () => {
   console.log(`map ${localUrl} (bind ${BIND})`)
   if (PUBLIC_HOSTS.length) {
     for (const pub of PUBLIC_HOSTS) {
-      const host = pub.includes(':') || pub.startsWith('[') ? pub : `${pub}:${PORT}`
-      console.log(`public http://${host}`)
+      if (pub.includes(':') || pub.startsWith('[')) {
+        console.log(`public http://${pub}`)
+        continue
+      }
+      console.log(`public http://${pub}:${PORT}`)
+      if (PUBLIC_PORT && PUBLIC_PORT !== PORT) {
+        console.log(`public http://${pub}:${PUBLIC_PORT} (PUBLIC_PORT → listen ${PORT})`)
+      }
     }
   }
   if (ALLOW_ANY_HOST) console.log('host check: disabled (ALLOWED_HOSTS=*)')

@@ -208,25 +208,29 @@ npm run dump:dtek -- --place=auly --redo   # перезібрати лише А�
 | `npm run clean:data` | прибрати сміття в `data/`: `group-drift-*.csv`, `map-kamianske.json`, `*.part`; `--dry-run`; `--empty-osm` — порожні OSM-stubs |
 | `npm run dump:city` | окремий дослідницький дамп Yasno API (не основний пайплайн карти) |
 
-Сервер (`scripts/serve-map.mjs`) віддає `data/map.json` як `/city.json`, з fallback на старий `data/map-kamianske.json`. Поки процес живий — **щогодини** (і на старті) тягне `dump:schedule`; ДТЕК інколи міняє fact серед дня. `map:build` лише коли змінились `today`/`updatedAt` (запис `map.json` атомарний через `.part`). Якщо Imperva/WAF ріже **Node / Playwright Chromium**, а звичайний **Chrome на цьому ж ПК** відкриває сайт нормально — це **не** порт карти (`4173` vs `1234`). `Host`-allowlist у `serve-map` уже додає `PUBLIC_HOST:PORT` з env. Типові причини: (1) TLS/JA3-відбиток Node `fetch` — дамп і `/api/street-outages` ходять через `node:https` (`scripts/dtek-http.mjs`); (2) **Imperva Error 15** на **bundled Chromium** Playwright — `dump:cookies` за замовчуванням бере **system Chrome** (`DTEK_COOKIES_CHANNEL=chrome`), без підміни UA; (3) `DTEK_COOKIE` спільний для `dump:schedule` і `/api/street-outages`, але live перед кожним CSRF-bootstrap **зрізав** `incap_ses_*`/`visid_*` → 403 на кліку по вулиці, хоча куки вже були в `serve.env`; тепер обидва шляхи лишають браузерну Imperva-сесію. Якщо й Chrome з Playwright не проходить — Cookie з ручного Chrome → `DTEK_COOKIE` у `config/serve.env`. Примусово браузер: `DTEK_COOKIES_BROWSER=1`. Запасний файл — `config/dtek.cookies`. Далі `npm run dump:schedule` / cron підхопить сам. На Termux Playwright не став. При жорсткому блоці dump **одразу зупиняється** → `data/schedule-fetch.json`, наступна спроба не раніше ніж за годину. Окремого API «лише розклад» у ДТЕК немає — `fact` приїжджає в `getHomeNum`, тому `dump:schedule` робить **1–2** такі запити (перша вулиця з `dtekCities`), без обходу вулиць. Порожній fact без слотів не затирає попередній графік. У сайдбарі **«Графік на … · оновлено …»**. Вкладка раз на хвилину питає легкий `/schedule-meta.json` (`data/schedule-meta.json`) і `reload`, якщо на диску новіший графік.
+Сервер (`scripts/serve-map.mjs`) віддає `data/map.json` як `/city.json`, з fallback на старий `data/map-kamianske.json`. Поки процес живий — **щогодини** (і на старті) тягне `dump:schedule`; ДТЕК інколи міняє fact серед дня. `map:build` лише коли змінились `today`/`updatedAt` (запис `map.json` атомарний через `.part`). Якщо Imperva/WAF ріже **Node / Playwright Chromium**, а звичайний **Chrome на цьому ж ПК** відкриває сайт нормально — це **не** порт карти (`4173` vs `1234`). `Host`-allowlist додає `PUBLIC_HOST:PORT` і, якщо є NAT, `PUBLIC_HOST:PUBLIC_PORT` (зовнішній порт ≠ listen). Типові причини: (1) TLS/JA3-відбиток Node `fetch` — дамп і `/api/street-outages` ходять через `node:https` (`scripts/dtek-http.mjs`); (2) **Imperva Error 15** на **bundled Chromium** Playwright — `dump:cookies` за замовчуванням бере **system Chrome** (`DTEK_COOKIES_CHANNEL=chrome`), без підміни UA; (3) `DTEK_COOKIE` спільний для `dump:schedule` і `/api/street-outages`, але live перед кожним CSRF-bootstrap **зрізав** `incap_ses_*`/`visid_*` → 403 на кліку по вулиці, хоча куки вже були в `serve.env`; тепер обидва шляхи лишають браузерну Imperva-сесію. Якщо й Chrome з Playwright не проходить — Cookie з ручного Chrome → `DTEK_COOKIE` у `config/serve.env`. Примусово браузер: `DTEK_COOKIES_BROWSER=1`. Запасний файл — `config/dtek.cookies`. Далі `npm run dump:schedule` / cron підхопить сам. На Termux Playwright не став. При жорсткому блоці dump **одразу зупиняється** → `data/schedule-fetch.json`, наступна спроба не раніше ніж за годину. Окремого API «лише розклад» у ДТЕК немає — `fact` приїжджає в `getHomeNum`, тому `dump:schedule` робить **1–2** такі запити (перша вулиця з `dtekCities`), без обходу вулиць. Порожній fact без слотів не затирає попередній графік. У сайдбарі **«Графік на … · оновлено …»**. Вкладка раз на хвилину питає легкий `/schedule-meta.json` (`data/schedule-meta.json`) і `reload`, якщо на диску новіший графік.
 
 **Публічний доступ / проброс порту.** Без налаштувань — лише localhost (`http://127.0.0.1:4173`). Порт і домен/IP можна задати через env **або** файл `config/serve.env` (приклад: `config/serve.env.example`; сам `serve.env` у `.gitignore`):
 
 ```bash
 cp config/serve.env.example config/serve.env
-# edit: PORT=…  PUBLIC_HOST=…
+# edit: PORT=…  PUBLIC_HOST=…  PUBLIC_PORT=… (якщо NAT)
 npm run map
 ```
 
 ```bash
 # те саме без файлу:
 PORT=4173 PUBLIC_HOST=map.example.com npm run map
+
+# проброс зовнішнього :1234 на listen 4173 (браузер шле Host: IP:1234):
+PORT=4173 PUBLIC_HOST=203.0.113.10 PUBLIC_PORT=1234 BIND=0.0.0.0 npm run map
 ```
 
 | Ключ | Default | Що робить |
 |------|---------|-----------|
 | `PORT` | `4173` | порт |
 | `PUBLIC_HOST` | _(порожньо)_ | публічний домен або IP (через кому); alias `DOMAIN` |
+| `PUBLIC_PORT` | _(порожньо)_ | зовнішній порт у URL, якщо NAT/проброс ≠ `PORT` (інакше `/api/*` → **421**) |
 | `BIND` | `127.0.0.1`, або `0.0.0.0` якщо є `PUBLIC_HOST` | на чому слухати (`HOST=` теж ок) |
 | `ALLOWED_HOSTS` | localhost + `PUBLIC_HOST` | явний список `Host`; `*` — вимкнути перевірку |
 | `MAX_CONNECTIONS` | `64` | ліміт одночасних з’єднань |
@@ -241,6 +245,8 @@ PORT=4173 PUBLIC_HOST=map.example.com npm run map
 | `SCHEDULE_CRON` | _(увімкнено)_ | `0` — не опитувати розклад |
 
 Shell-env має пріоритет над значеннями з `config/serve.env`. Якщо на карті «зараз» кривий — правити час на пристрої, з якого відкриваєш сайт (не ДТЕК). Offset у `serve.env` лише щоб cron на Termux не плутав дату.
+
+**Автооновлення графіка (`npm run map`).** При старті процесу одразу йде `dump:schedule` (boot), потім той самий цикл кожні `SCHEDULE_INTERVAL_MS` (за замовч. 1 год). `map:build` викликається **лише** якщо після дампу змінились `today` або `updatedAt` — якщо fact той самий, збірка карти пропускається (це нормально для швидкого старту). `SCHEDULE_CRON=0` вимикає весь poll. Окремо: `npm run map:refresh` = завжди `dump:schedule` + `map:build` вручну, без HTTP-сервера.
 
 Лише GET/HEAD; чужі методи → 405; чужий `Host` → 421; оверліміт → 429. Дамп `dtek-dnem.json` і checkpoint **не** віддаються по HTTP. `/city.json` — публічні адреси/групи за задумом продукту.
 
