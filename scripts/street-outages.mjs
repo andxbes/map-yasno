@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url'
 import { dtekHttpsRequest } from './dtek-http.mjs'
 import { classifyDtekBlock, dtekBlockedError, looksLikeWafBody } from './dtek-waf.mjs'
 import { loadEnvFile } from './load-env.mjs'
+import { PLACES } from './places.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const SERVE_ENV_PATH = path.join(ROOT, 'config', 'serve.env')
@@ -562,20 +563,53 @@ async function loadStreetBook() {
   return streets
 }
 
-function resolveCityKey(streetsByCity, city) {
+/**
+ * Map popups send place.label («Курилівка»), while DTEK streets live under
+ * «смт …» / «с-ще …». Shortest loose match used to win and miss the street book.
+ * Prefer place.dtekCities (+ streetDtekCities), then exact, then loose by size.
+ */
+function resolveCityKeys(streetsByCity, city) {
   const needle = normName(city)
-  if (!needle) return null
+  if (!needle) return []
   const names = Object.keys(streetsByCity)
-  const exact = names.find((name) => normName(name) === needle)
-  if (exact) return exact
-  const loose = names.filter((name) => {
-    const n = normName(name)
-    return n.includes(needle) || needle.includes(n)
-  })
-  if (loose.length === 1) return loose[0]
-  // Prefer м./смт. form when several match.
-  const ranked = loose.sort((a, b) => a.length - b.length)
-  return ranked[0] || null
+  const known = new Set(names)
+  /** @type {string[]} */
+  const out = []
+  const push = (name) => {
+    if (!name || !known.has(name) || out.includes(name)) return
+    out.push(name)
+  }
+
+  for (const place of PLACES) {
+    if (normName(place.label) !== needle && place.id !== city) continue
+    for (const name of place.dtekCities || []) push(name)
+    for (const name of place.streetDtekCities || []) push(name)
+  }
+
+  for (const name of names) {
+    if (normName(name) === needle) push(name)
+  }
+
+  const loose = names
+    .filter((name) => {
+      const n = normName(name)
+      return n.includes(needle) || needle.includes(n)
+    })
+    .sort((a, b) => (streetsByCity[b]?.length || 0) - (streetsByCity[a]?.length || 0))
+  for (const name of loose) push(name)
+
+  return out
+}
+
+/** First city key that has a compatible street name in the DTEK book. */
+function resolveCityAndStreet(streetsByCity, city, street) {
+  const cityKeys = resolveCityKeys(streetsByCity, city)
+  for (const cityKey of cityKeys) {
+    const cityStreets = Array.isArray(streetsByCity[cityKey]) ? streetsByCity[cityKey] : []
+    const aliases = resolveStreetAliases(cityStreets, street)
+    if (aliases.length) return { cityKey, aliases, cityKeys }
+  }
+  return { cityKey: cityKeys[0] || null, aliases: [], cityKeys }
 }
 
 function resolveStreetAliases(cityStreets, street) {
@@ -681,17 +715,20 @@ export async function getStreetOutages(city, street) {
   const job = (async () => {
     try {
       const streetsByCity = await loadStreetBook()
-      const cityKey = resolveCityKey(streetsByCity, cityIn)
+      const { cityKey, aliases, cityKeys } = resolveCityAndStreet(
+        streetsByCity,
+        cityIn,
+        streetIn,
+      )
       if (!cityKey) {
         const error = new Error(`unknown city: ${cityIn}`)
         error.status = 404
         rememberErr(key, error)
         throw error
       }
-      const cityStreets = Array.isArray(streetsByCity[cityKey]) ? streetsByCity[cityKey] : []
-      const aliases = resolveStreetAliases(cityStreets, streetIn)
       if (!aliases.length) {
-        const error = new Error(`unknown street in city: ${streetIn}`)
+        const tried = cityKeys.length ? ` (tried ${cityKeys.join(', ')})` : ''
+        const error = new Error(`unknown street in city: ${streetIn}${tried}`)
         error.status = 404
         rememberErr(key, error)
         throw error
