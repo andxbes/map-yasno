@@ -102,7 +102,7 @@ export default function AdminDashboard() {
           type="password"
           value={password}
           onChange={(e) => setPassword(e.target.value)}
-          className="w-full rounded-lg border border-line bg-white px-3 py-2"
+          className="w-full rounded-lg border border-line bg-surface px-3 py-2"
           placeholder="Пароль"
           autoFocus
         />
@@ -110,7 +110,7 @@ export default function AdminDashboard() {
         {status.lock?.locked && (
           <p className="m-0 text-sm text-maybe">Таймаут ~{status.lock.retryAfterSec} с</p>
         )}
-        <button type="submit" className="rounded-lg bg-ink px-4 py-2 text-sm font-semibold text-white">
+        <button type="submit" className="rounded-lg bg-ink px-4 py-2 text-sm font-semibold text-panel">
           Увійти
         </button>
       </form>
@@ -185,7 +185,7 @@ export default function AdminDashboard() {
               </div>
             )}
             {liveLine && (
-              <p className="m-0 rounded-lg bg-white px-3 py-2 font-mono text-xs text-ink">
+              <p className="m-0 rounded-lg bg-surface px-3 py-2 font-mono text-xs text-ink">
                 {activeKind ? `[${activeKind}] ` : ''}
                 {liveLine}
               </p>
@@ -208,7 +208,7 @@ export default function AdminDashboard() {
         </div>
 
         <div className="grid gap-4 md:grid-cols-3">
-          <div className="space-y-3 rounded-lg border border-line bg-white p-4">
+          <div className="space-y-3 rounded-lg border border-line bg-surface p-4">
             <div className="space-y-1">
               <p className="m-0 text-sm font-semibold">Графік ДТЕК</p>
               <p className="m-0 text-xs text-muted">Підтягнути слоти + за потреби map:build</p>
@@ -216,14 +216,14 @@ export default function AdminDashboard() {
             <button
               type="button"
               disabled={busy || Boolean(activeKind)}
-              className="w-full rounded-lg bg-ink px-3 py-2 text-sm font-semibold text-white disabled:opacity-50"
+              className="w-full rounded-lg bg-ink px-3 py-2 text-sm font-semibold text-panel disabled:opacity-50"
               onClick={() => run('/api/admin/jobs/schedule', { forceBuild: true })}
             >
               Оновити графік
             </button>
           </div>
 
-          <div className="space-y-3 rounded-lg border border-line bg-white p-4">
+          <div className="space-y-3 rounded-lg border border-line bg-surface p-4">
             <div className="space-y-1">
               <p className="m-0 text-sm font-semibold">Карта</p>
               <p className="m-0 text-xs text-muted">
@@ -240,7 +240,7 @@ export default function AdminDashboard() {
             </button>
           </div>
 
-          <div className="space-y-3 rounded-lg border border-line bg-white p-4">
+          <div className="space-y-3 rounded-lg border border-line bg-surface p-4">
             <div className="space-y-1">
               <p className="m-0 text-sm font-semibold">Бекап</p>
               <p className="m-0 text-xs text-muted">Завантажити файл SQLite</p>
@@ -261,7 +261,7 @@ export default function AdminDashboard() {
               Дамп вулиць/будинків з ДТЕК для вибраних НП, потім автоматичний map:build.
             </p>
           </div>
-          <div className="flex max-h-40 flex-wrap gap-2 overflow-auto rounded-lg border border-line bg-white p-3">
+          <div className="flex max-h-40 flex-wrap gap-2 overflow-auto rounded-lg border border-line bg-surface p-3">
             {(status.places || []).map((place) => {
               const on = selectedPlaces.includes(place.id)
               return (
@@ -269,7 +269,7 @@ export default function AdminDashboard() {
                   key={place.id}
                   type="button"
                   className={`rounded-full border px-3 py-1.5 text-xs font-semibold ${
-                    on ? 'border-ink bg-ink text-white' : 'border-line bg-page'
+                    on ? 'border-ink bg-ink text-panel' : 'border-line bg-page'
                   }`}
                   onClick={() =>
                     setSelectedPlaces((prev) =>
@@ -287,7 +287,7 @@ export default function AdminDashboard() {
             <button
               type="button"
               disabled={busy || Boolean(activeKind) || !selectedPlaces.length}
-              className="rounded-lg border border-line bg-white px-4 py-2 text-sm font-semibold disabled:opacity-50"
+              className="rounded-lg border border-line bg-surface px-4 py-2 text-sm font-semibold disabled:opacity-50"
               onClick={() => run('/api/admin/jobs/houses', { places: selectedPlaces, build: true })}
             >
               Запустити для вибраних
@@ -299,7 +299,7 @@ export default function AdminDashboard() {
         </div>
 
         {message && (
-          <p className="m-0 rounded-lg border border-line bg-white px-3 py-2 text-sm text-muted">
+          <p className="m-0 rounded-lg border border-line bg-surface px-3 py-2 text-sm text-muted">
             {message}
           </p>
         )}

@@ -154,12 +154,12 @@ export default function AdminPlacesPage() {
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            className="min-w-[16rem] flex-1 rounded-lg border border-line bg-white px-3 py-2"
+            className="min-w-[16rem] flex-1 rounded-lg border border-line bg-surface px-3 py-2"
             placeholder="Аули / Карнаухівка / …"
           />
           <button
             type="button"
-            className="rounded-lg bg-ink px-3 py-2 text-sm font-semibold text-white"
+            className="rounded-lg bg-ink px-3 py-2 text-sm font-semibold text-panel"
             disabled={searching}
             onClick={search}
           >
@@ -180,7 +180,7 @@ export default function AdminPlacesPage() {
                     addDtekName(manualDtek)
                   }
                 }}
-                className="min-w-[12rem] flex-1 rounded-lg border border-line bg-white px-3 py-2 text-sm"
+                className="min-w-[12rem] flex-1 rounded-lg border border-line bg-surface px-3 py-2 text-sm"
                 placeholder="м. Кам'янське"
               />
               <button
@@ -191,7 +191,7 @@ export default function AdminPlacesPage() {
                 Додати назву
               </button>
             </div>
-            <div className="max-h-48 space-y-1 overflow-auto rounded-lg border border-line bg-white p-2 text-sm">
+            <div className="max-h-48 space-y-1 overflow-auto rounded-lg border border-line bg-surface p-2 text-sm">
               {selectedDtek.map((name) => (
                 <label key={`sel-${name}`} className="flex items-center gap-2">
                   <input
@@ -221,7 +221,7 @@ export default function AdminPlacesPage() {
           </div>
           <div>
             <p className="mb-2 text-sm font-medium">OSM / Nominatim</p>
-            <ul className="max-h-48 space-y-1 overflow-auto rounded-lg border border-line bg-white p-2 text-sm">
+            <ul className="max-h-48 space-y-1 overflow-auto rounded-lg border border-line bg-surface p-2 text-sm">
               {osmHits.map((row) => (
                 <li key={String(row.displayName)}>
                   <button
@@ -240,7 +240,7 @@ export default function AdminPlacesPage() {
         </div>
 
         {draft && (
-          <div className="space-y-2 rounded-lg border border-line bg-white p-3 text-sm">
+          <div className="space-y-2 rounded-lg border border-line bg-surface p-3 text-sm">
             <p className="m-0 font-semibold">
               Чернетка: {draft.label} <code>({draft.id})</code>
             </p>
@@ -255,7 +255,7 @@ export default function AdminPlacesPage() {
               <button
                 type="button"
                 disabled={busy}
-                className="rounded-lg bg-ink px-3 py-2 text-sm font-semibold text-white disabled:opacity-50"
+                className="rounded-lg bg-ink px-3 py-2 text-sm font-semibold text-panel disabled:opacity-50"
                 onClick={() => save(false)}
               >
                 Зберегти

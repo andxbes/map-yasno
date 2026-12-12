@@ -2,6 +2,7 @@
 
 import * as maplibre from 'maplibre-gl'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import ThemeToggle from '../ThemeToggle'
 import {
   DAY_STEPS,
   PLACE_KEY,
@@ -500,15 +501,15 @@ export default function MapApp() {
 
     const liveBox =
       'mt-2 rounded-lg border px-2.5 py-2 text-[13px]'
-    const liveBoxWarn = `${liveBox} border-orange-300 bg-orange-50 text-orange-800`
-    const liveBoxMuted = `${liveBox} border-line bg-stone-100 font-normal text-muted`
-    const liveBoxErr = `${liveBox} border-red-200 bg-red-50 text-red-800`
-    const liveBoxHouses = `${liveBox} border-red-300 bg-red-50 text-red-900`
+    const liveBoxWarn = `${liveBox} border-orange-300 bg-orange-50 text-orange-800 dark:border-orange-500/50 dark:bg-orange-950/40 dark:text-orange-200`
+    const liveBoxMuted = `${liveBox} border-line bg-page font-normal text-muted`
+    const liveBoxErr = `${liveBox} border-red-200 bg-red-50 text-red-800 dark:border-red-500/40 dark:bg-red-950/40 dark:text-red-200`
+    const liveBoxHouses = `${liveBox} border-red-300 bg-red-50 text-red-900 dark:border-red-400/60 dark:bg-red-950/35 dark:text-red-100`
     const liveTitle = 'mb-0.5 font-semibold'
     const liveSub = 'text-xs text-muted'
     const liveChip =
-      'appearance-none cursor-pointer rounded-md border border-red-700 bg-white px-1.5 py-0.5 text-xs font-semibold text-red-900 hover:bg-red-100'
-    const liveChipOff = `${liveChip} cursor-default border-dashed opacity-70 hover:bg-white`
+      'appearance-none cursor-pointer rounded-md border border-red-600 bg-surface px-1.5 py-0.5 text-xs font-semibold text-red-700 hover:bg-page dark:border-red-400 dark:text-red-200'
+    const liveChipOff = `${liveChip} cursor-default border-dashed opacity-70 hover:bg-surface`
 
     const liveOutageHtml = (
       payload: StreetOutagesPayload | null,
@@ -976,22 +977,25 @@ export default function MapApp() {
 
   const panel = (
     <>
-      <div className="flex items-center justify-between px-4 pt-3">
+      <div className="flex items-center justify-between gap-2 px-4 pt-3">
         <p className="m-0 text-[11px] font-bold uppercase tracking-[0.08em] text-muted">ДТЕК ДнЕМ</p>
-        <button
-          type="button"
-          className="text-2xl leading-none text-muted md:hidden"
-          aria-label="Закрити"
-          onClick={() => setPanelOpen(false)}
-        >
-          ×
-        </button>
+        <div className="flex items-center gap-2">
+          <ThemeToggle compact className="px-2 py-1 text-xs" />
+          <button
+            type="button"
+            className="text-2xl leading-none text-muted md:hidden"
+            aria-label="Закрити"
+            onClick={() => setPanelOpen(false)}
+          >
+            ×
+          </button>
+        </div>
       </div>
       <header className="space-y-2 px-4 pb-2 pt-2">
         <label className="flex flex-col gap-1">
           <span className="text-[11px] font-bold uppercase tracking-[0.06em] text-muted">Населений пункт</span>
           <select
-            className="w-full rounded-[10px] border border-line bg-white px-2.5 py-2 text-lg font-semibold"
+            className="w-full rounded-[10px] border border-line bg-surface px-2.5 py-2 text-lg font-semibold"
             value={activePlaceId}
             onChange={(e) => focusPlace(e.target.value)}
           >
@@ -1006,7 +1010,7 @@ export default function MapApp() {
           <button
             type="button"
             className={`flex-1 rounded-lg border px-2 py-1.5 text-sm font-semibold ${
-              scheduleDay === 'today' ? 'border-ink bg-ink text-white' : 'border-line bg-white'
+              scheduleDay === 'today' ? 'border-ink bg-ink text-panel' : 'border-line bg-surface'
             }`}
             onClick={() => setScheduleDay('today')}
           >
@@ -1016,7 +1020,7 @@ export default function MapApp() {
             type="button"
             disabled={!city.hasTomorrow}
             className={`flex-1 rounded-lg border px-2 py-1.5 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-40 ${
-              scheduleDay === 'tomorrow' ? 'border-ink bg-ink text-white' : 'border-line bg-white'
+              scheduleDay === 'tomorrow' ? 'border-ink bg-ink text-panel' : 'border-line bg-surface'
             }`}
             onClick={() => {
               setScheduleDay('tomorrow')
@@ -1041,7 +1045,7 @@ export default function MapApp() {
           </label>
           <button
             type="button"
-            className="rounded-lg border border-line bg-white px-2 py-1 text-sm font-semibold"
+            className="rounded-lg border border-line bg-surface px-2 py-1 text-sm font-semibold"
             onClick={jumpToNow}
             title="До поточного часу"
           >
@@ -1080,10 +1084,10 @@ export default function MapApp() {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Вулиця або дім"
-            className="w-full rounded-[10px] border border-line bg-white px-2.5 py-2 text-sm"
+            className="w-full rounded-[10px] border border-line bg-surface px-2.5 py-2 text-sm"
           />
           {addressHits.length > 0 && (
-            <ul className="absolute z-20 mt-1 max-h-48 w-full overflow-auto rounded-lg border border-line bg-white shadow">
+            <ul className="absolute z-20 mt-1 max-h-48 w-full overflow-auto rounded-lg border border-line bg-surface shadow">
               {addressHits.map((hit) => (
                 <li key={`${hit.label}-${hit.lng}`}>
                   <button
@@ -1103,7 +1107,7 @@ export default function MapApp() {
         </div>
         <button
           type="button"
-          className="rounded-[10px] border border-line bg-white px-3 text-sm font-semibold"
+          className="rounded-[10px] border border-line bg-surface px-3 text-sm font-semibold"
           onClick={() => {
             setSelected(new Set())
             setFilterOn(true)
@@ -1125,7 +1129,7 @@ export default function MapApp() {
             <li key={group.id} className={`border-b border-line ${dim ? 'opacity-45' : ''}`}>
               <button
                 type="button"
-                className={`flex w-full items-center gap-3 px-4 py-3 text-left ${selected.has(group.id) ? 'bg-stone-100' : ''}`}
+                className={`flex w-full items-center gap-3 px-4 py-3 text-left ${selected.has(group.id) ? 'bg-page' : ''}`}
                 onClick={() => toggleGroup(group.id)}
               >
                 <span className="h-3 w-3 shrink-0 rounded-full" style={{ background: group.color }} />
@@ -1147,7 +1151,7 @@ export default function MapApp() {
                       <button
                         key={`${group.id}-${slot.start}`}
                         type="button"
-                        className="rounded-md border border-line bg-white px-2 py-0.5 text-xs"
+                        className="rounded-md border border-line bg-surface px-2 py-0.5 text-xs"
                         onClick={() => {
                           setFollowNow(false)
                           setSelectedMinute(snapMinute(slot.start))
@@ -1157,7 +1161,7 @@ export default function MapApp() {
                       </button>
                     ))}
                   </div>
-                  <div className="mt-2 flex h-2 overflow-hidden rounded bg-stone-200">
+                  <div className="mt-2 flex h-2 overflow-hidden rounded bg-line">
                     {Array.from({ length: 48 }, (_, half) => {
                       const st = statusAt(groupById, group.id, half * 30, scheduleDay)
                       const bg = st === 'yes' ? 'bg-yes' : st === 'maybe' ? 'bg-maybe' : 'bg-transparent'
@@ -1203,7 +1207,7 @@ export default function MapApp() {
 
       <div className="fixed inset-x-0 bottom-0 z-20 space-y-2 border-t border-line bg-dock p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] backdrop-blur md:hidden">
         <select
-          className="w-full rounded-[10px] border border-line bg-white px-2.5 py-2 text-base font-semibold"
+          className="w-full rounded-[10px] border border-line bg-surface px-2.5 py-2 text-base font-semibold"
           value={activePlaceId}
           onChange={(e) => focusPlace(e.target.value)}
         >
@@ -1236,14 +1240,14 @@ export default function MapApp() {
           <div className="flex gap-2">
             <button
               type="button"
-              className={`flex-1 rounded-lg border px-2 py-1 text-xs font-semibold ${scheduleDay === 'today' ? 'border-ink bg-ink text-white' : 'border-line'}`}
+              className={`flex-1 rounded-lg border px-2 py-1 text-xs font-semibold ${scheduleDay === 'today' ? 'border-ink bg-ink text-panel' : 'border-line'}`}
               onClick={() => setScheduleDay('today')}
             >
               Сьогодні
             </button>
             <button
               type="button"
-              className={`flex-1 rounded-lg border px-2 py-1 text-xs font-semibold ${scheduleDay === 'tomorrow' ? 'border-ink bg-ink text-white' : 'border-line'}`}
+              className={`flex-1 rounded-lg border px-2 py-1 text-xs font-semibold ${scheduleDay === 'tomorrow' ? 'border-ink bg-ink text-panel' : 'border-line'}`}
               onClick={() => {
                 setScheduleDay('tomorrow')
                 setFollowNow(false)
@@ -1258,7 +1262,7 @@ export default function MapApp() {
             <button
               key={group.id}
               type="button"
-              className="rounded-full border border-line bg-white px-2 py-0.5 text-xs font-semibold"
+              className="rounded-full border border-line bg-surface px-2 py-0.5 text-xs font-semibold"
               style={{ borderColor: group.color }}
               onClick={() => toggleGroup(group.id)}
             >

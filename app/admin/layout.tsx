@@ -1,4 +1,5 @@
 import Link from 'next/link'
+import ThemeToggle from '../../components/ThemeToggle'
 
 const nav = [
   { href: '/admin', label: 'Дашборд' },
@@ -20,11 +21,12 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
               <Link
                 key={item.href}
                 href={item.href}
-                className="rounded-lg border border-line bg-white px-3 py-1.5 text-sm font-medium hover:bg-stone-50"
+                className="rounded-lg border border-line bg-surface px-3 py-1.5 text-sm font-medium hover:bg-page"
               >
                 {item.label}
               </Link>
             ))}
+            <ThemeToggle compact />
             <Link href="/" className="rounded-lg border border-line px-3 py-1.5 text-sm text-muted">
               ← Карта
             </Link>

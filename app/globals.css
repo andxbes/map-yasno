@@ -1,16 +1,47 @@
 @import "tailwindcss";
 @import "maplibre-gl/dist/maplibre-gl.css";
 
+@custom-variant dark (&:where(.dark, .dark *));
+
 @theme {
-  --color-ink: #1c1917;
-  --color-muted: #57534e;
-  --color-line: #e7e5e4;
-  --color-panel: #fffcf7;
-  --color-yes: #16a34a;
-  --color-no: #1c1917;
-  --color-maybe: #c2410c;
-  --color-dock: rgba(255, 252, 247, 0.94);
-  --color-page: #f5f5f4;
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-line: var(--line);
+  --color-panel: var(--panel);
+  --color-surface: var(--surface);
+  --color-yes: var(--yes);
+  --color-no: var(--no);
+  --color-maybe: var(--maybe);
+  --color-dock: var(--dock);
+  --color-page: var(--page);
+}
+
+:root {
+  color-scheme: light;
+  --ink: #1c1917;
+  --muted: #57534e;
+  --line: #e7e5e4;
+  --panel: #fffcf7;
+  --surface: #ffffff;
+  --yes: #16a34a;
+  --no: #1c1917;
+  --maybe: #c2410c;
+  --dock: rgba(255, 252, 247, 0.94);
+  --page: #f5f5f4;
+}
+
+.dark {
+  color-scheme: dark;
+  --ink: #f5f5f4;
+  --muted: #a8a29e;
+  --line: #44403c;
+  --panel: #1c1917;
+  --surface: #292524;
+  --yes: #4ade80;
+  --no: #f5f5f4;
+  --maybe: #fb923c;
+  --dock: rgba(28, 25, 23, 0.94);
+  --page: #0c0a09;
 }
 
 html,
@@ -21,8 +52,8 @@ body {
 }
 
 body {
-  color: var(--color-ink);
-  background: var(--color-page);
+  color: var(--ink);
+  background: var(--page);
 }
 
 /* MapLibre owns these nodes — only place for non-Tailwind-in-JSX chrome. */
@@ -31,7 +62,7 @@ body {
 }
 
 .maplibregl-popup-content {
-  @apply max-h-[min(70vh,28rem)] overflow-y-auto rounded-xl p-3 text-sm shadow-lg;
+  @apply max-h-[min(70vh,28rem)] overflow-y-auto rounded-xl border border-line bg-panel p-3 text-sm text-ink shadow-lg;
 }
 
 .maplibregl-popup-close-button {

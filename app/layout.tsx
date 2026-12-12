@@ -1,4 +1,5 @@
 import type { Metadata } from 'next'
+import ThemeScript from '../components/ThemeScript'
 import { ensureScheduler } from '@/lib/ensure-scheduler'
 import './globals.css'
 
@@ -11,8 +12,11 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="uk">
-      <body className="h-full overflow-hidden antialiased">{children}</body>
+    <html lang="uk" suppressHydrationWarning>
+      <head>
+        <ThemeScript />
+      </head>
+      <body className="h-full overflow-hidden bg-page text-ink antialiased">{children}</body>
     </html>
   )
 }
