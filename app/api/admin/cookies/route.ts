@@ -1,8 +1,8 @@
 import { NextResponse } from 'next/server'
-import { isAdminRequest } from '../../../../lib/admin-auth'
-import { getDb, getDtekCookieInfo, setDtekCookie } from '../../../../lib/db/index'
-import { loadProjectEnvSync } from '../../../../lib/env'
-import { resolveSqlitePath } from '../../../../lib/paths'
+import { isAdminRequest } from '@/lib/admin-auth'
+import { getDb, getDtekCookieInfo, setDtekCookie } from '@/lib/db/index'
+import { loadProjectEnvSync } from '@/lib/env'
+import { resolveSqlitePath } from '@/lib/paths'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'

@@ -1,8 +1,8 @@
 import { NextResponse } from 'next/server'
-import { isAdminRequest } from '../../../../lib/admin-auth'
-import { loadProjectEnvSync } from '../../../../lib/env'
-import { listPlaces, patchPlace, upsertPlace } from '../../../../lib/places-config'
-import { runPlaceDump } from '../../../../lib/jobs'
+import { isAdminRequest } from '@/lib/admin-auth'
+import { loadProjectEnvSync } from '@/lib/env'
+import { listPlaces, patchPlace, upsertPlace } from '@/lib/places-config'
+import { runPlaceDump } from '@/lib/jobs'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'

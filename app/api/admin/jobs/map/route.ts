@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
-import { isAdminRequest } from '../../../../../lib/admin-auth'
-import { runMapBuild } from '../../../../../lib/jobs'
-import { loadProjectEnvSync } from '../../../../../lib/env'
+import { isAdminRequest } from '@/lib/admin-auth'
+import { runMapBuild } from '@/lib/jobs'
+import { loadProjectEnvSync } from '@/lib/env'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'

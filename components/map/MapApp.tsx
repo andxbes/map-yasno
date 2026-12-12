@@ -2,7 +2,7 @@
 
 import * as maplibre from 'maplibre-gl'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import ThemeToggle from '../ThemeToggle'
+import ThemeToggle from '@/components/ThemeToggle'
 import {
   DAY_STEPS,
   PLACE_KEY,
@@ -21,13 +21,13 @@ import {
   snapMinute,
   statusAt,
   transitionMinutes,
-} from '../../lib/map/schedule'
+} from '@/lib/map/schedule'
 import {
   THEME_EVENT,
   mapStyleUrl,
   resolveTheme,
   type ThemeChangeDetail,
-} from '../../lib/theme'
+} from '@/lib/theme'
 
 type MapLibreMap = maplibre.Map
 type MapLibrePopup = maplibre.Popup
@@ -63,7 +63,21 @@ type CityManifest = {
   streets?: Feature[]
 }
 
-type PlacePack = { features: Feature[]; streets: Feature[] }
+type PlacePack = {
+  features: Feature[]
+  streets: Feature[]
+  streetsReady?: boolean
+  buildingsReady?: boolean
+}
+
+type LoadPhase = 'manifest' | 'basemap' | 'places' | 'ready'
+
+const LOAD_PHASE_HINT: Record<LoadPhase, string> = {
+  manifest: 'Маніфест…',
+  basemap: 'Підложка карти…',
+  places: 'Адреси…',
+  ready: '',
+}
 
 type LiveHouseRow = {
   house?: string
@@ -234,6 +248,9 @@ export default function MapApp() {
   const [streets, setStreets] = useState<Feature[]>([])
   const [viewportCounts, setViewportCounts] = useState<globalThis.Map<string, number>>(new globalThis.Map())
   const [mapReady, setMapReady] = useState(false)
+  const [styleLoaded, setStyleLoaded] = useState(false)
+  const [loadPhase, setLoadPhase] = useState<LoadPhase>('basemap')
+  const installOverlaysRef = useRef<(() => void) | null>(null)
 
   const places = city?.places?.length
     ? city.places
@@ -288,25 +305,45 @@ export default function MapApp() {
     }
   }, [])
 
-  const loadPlaceChunk = useCallback(
-    async (id: string) => {
-      if (placeCache.current.has(id)) return
-      if (placeLoading.current.has(id)) return placeLoading.current.get(id)
-      const job = (async () => {
-        // Always hit the Next API — manifest `url` (/places/…) is not a static public path.
-        const res = await fetch(`/api/places/${id}`, { cache: 'no-cache' })
-        if (!res.ok) throw new Error(`place ${id}`)
+  const loadPlaceChunk = useCallback(async (id: string, opts: { buildings?: boolean } = {}) => {
+    const wantBuildings = opts.buildings !== false
+    const existing = placeCache.current.get(id)
+    if (existing?.streetsReady && (!wantBuildings || existing.buildingsReady)) return
+    const key = `${id}:${wantBuildings ? 'full' : 'streets'}`
+    if (placeLoading.current.has(key)) return placeLoading.current.get(key)
+    const job = (async () => {
+      // Streets first (~smaller) so the map becomes usable before 3MB of building polygons.
+      if (!existing?.streetsReady) {
+        const res = await fetch(`/api/places/${id}?part=streets`)
+        if (!res.ok) throw new Error(`place ${id} streets`)
         const data = await res.json()
         placeCache.current.set(id, {
-          features: Array.isArray(data.features) ? data.features : [],
+          features: existing?.features || [],
           streets: Array.isArray(data.streets) ? data.streets : [],
+          streetsReady: true,
+          buildingsReady: existing?.buildingsReady || false,
         })
-      })().finally(() => placeLoading.current.delete(id))
-      placeLoading.current.set(id, job)
-      return job
-    },
-    [placeById],
-  )
+        if (visiblePlaceIds.current.has(id) || visiblePlaceIds.current.size === 0) {
+          publishVisible()
+        }
+      }
+      if (wantBuildings && !placeCache.current.get(id)?.buildingsReady) {
+        const res = await fetch(`/api/places/${id}?part=buildings`)
+        if (!res.ok) throw new Error(`place ${id} buildings`)
+        const data = await res.json()
+        const prev = placeCache.current.get(id)
+        placeCache.current.set(id, {
+          features: Array.isArray(data.features) ? data.features : [],
+          streets: prev?.streets || [],
+          streetsReady: true,
+          buildingsReady: true,
+        })
+        if (visiblePlaceIds.current.has(id)) publishVisible()
+      }
+    })().finally(() => placeLoading.current.delete(key))
+    placeLoading.current.set(key, job)
+    return job
+  }, [publishVisible])
 
   const syncVisiblePlaces = useCallback(async () => {
     const map = mapRef.current
@@ -385,7 +422,7 @@ export default function MapApp() {
     let cancelled = false
     ;(async () => {
       try {
-        const res = await fetch('/api/city', { cache: 'no-store' })
+        const res = await fetch('/api/city')
         if (!res.ok) {
           throw new Error('Немає map.json — в адмінці натисніть «Побудувати карту» (або redo груп)')
         }
@@ -410,28 +447,45 @@ export default function MapApp() {
     }
   }, [])
 
+  // Prefetch active settlement: streets ASAP (usable map), buildings in background.
   useEffect(() => {
-    if (!city || !mapNode.current || mapRef.current) return
+    if (!city || !activePlaceId) return
+    const split =
+      Boolean(city.splitPlaces) ||
+      (city.places || []).some((p) => Array.isArray(p.bbox) && p.bbox.length === 4)
+    if (!split) return
+    void (async () => {
+      await loadPlaceChunk(activePlaceId, { buildings: false }).catch(() => undefined)
+      void loadPlaceChunk(activePlaceId, { buildings: true }).catch(() => undefined)
+    })()
+  }, [city, activePlaceId, loadPlaceChunk])
+
+  // Start MapLibre immediately (parallel with /api/city); DTEK layers come later.
+  useEffect(() => {
+    if (!mapNode.current || mapRef.current) return
     // Next/webpack often breaks the default worker resolve path.
     maplibre.setWorkerUrl('/maplibre-gl-worker.mjs')
-    const place = placeById.get(activePlaceId) || places[0]
     let basemapUrl = mapStyleUrl(resolveTheme())
     const map = new maplibre.Map({
       container: mapNode.current,
       style: basemapUrl,
-      center: place?.center || [34.61, 48.52],
-      zoom: place?.zoom || 12,
+      center: [34.61, 48.52],
+      zoom: 12,
       attributionControl: true,
     })
     map.addControl(new maplibre.NavigationControl({ visualizePitch: true }), 'top-right')
     mapRef.current = map
 
-    const installOverlayLayers = () => {
+    const hideBasemapBuildings = () => {
       for (const layer of map.getStyle().layers || []) {
         if (layer['source-layer'] === 'building' || /building/i.test(layer.id)) {
           map.setLayoutProperty(layer.id, 'visibility', 'none')
         }
       }
+    }
+
+    const installOverlayLayers = () => {
+      hideBasemapBuildings()
       if (!map.getSource('streets')) {
         map.addSource('streets', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } })
       }
@@ -795,13 +849,16 @@ export default function MapApp() {
     }
 
     showFeaturePopupRef.current = showFeaturePopup
+    installOverlaysRef.current = installOverlayLayers
 
     map.on('load', () => {
-      installOverlayLayers()
-      setMapReady(true)
+      hideBasemapBuildings()
+      setStyleLoaded(true)
+      setLoadPhase((phase) => (phase === 'ready' || phase === 'places' ? phase : 'basemap'))
     })
 
     map.on('click', (event: maplibre.MapMouseEvent) => {
+      if (!map.getLayer('buildings') || !map.getLayer('streets')) return
       const features = map.queryRenderedFeatures(event.point, { layers: ['buildings', 'streets'] })
       const feature = features[0] as Feature | undefined
       if (!feature) return
@@ -837,10 +894,16 @@ export default function MapApp() {
       popupRef.current = null
       clearOutageHighlight()
       setMapReady(false)
+      setStyleLoaded(false)
+      setLoadPhase('basemap')
       map.once('style.load', () => {
-        installOverlayLayers()
-        restoreOverlayData()
-        setMapReady(true)
+        hideBasemapBuildings()
+        setStyleLoaded(true)
+        if (installOverlaysRef.current) {
+          installOverlaysRef.current()
+          restoreOverlayData()
+          setMapReady(true)
+        }
       })
       map.setStyle(nextUrl, { diff: false })
     }
@@ -850,19 +913,46 @@ export default function MapApp() {
       window.removeEventListener(THEME_EVENT, onThemeChange)
       document.removeEventListener('click', onDocClick)
       showFeaturePopupRef.current = null
+      installOverlaysRef.current = null
       clearOutageHighlight()
       map.remove()
       mapRef.current = null
       popupRef.current = null
+      setStyleLoaded(false)
       setMapReady(false)
     }
-    // intentionally once after city load
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [city])
+  }, [])
+
+  // Manifest ready + basemap style loaded → install DTEK layers, jump to place.
+  useEffect(() => {
+    if (!city || !styleLoaded || !mapRef.current || mapReady) return
+    installOverlaysRef.current?.()
+    const place = placeById.get(activePlaceId) || places[0]
+    if (place) {
+      mapRef.current.jumpTo({ center: place.center, zoom: place.zoom })
+    }
+    setMapReady(true)
+  }, [city, styleLoaded, mapReady, activePlaceId, placeById, places])
 
   useEffect(() => {
     if (!mapReady) return
-    void syncVisiblePlaces()
+    let cancelled = false
+    setLoadPhase((phase) => (phase === 'ready' ? phase : 'places'))
+    void (async () => {
+      // Prefer streets-only first so corridors appear before heavy building polygons.
+      if (splitPlaces && activePlaceId) {
+        await loadPlaceChunk(activePlaceId, { buildings: false }).catch(() => undefined)
+        visiblePlaceIds.current = new Set([activePlaceId])
+        publishVisible()
+        if (!cancelled) setLoadPhase('ready')
+        void loadPlaceChunk(activePlaceId, { buildings: true })
+          .then(() => syncVisiblePlaces())
+          .catch(() => undefined)
+      } else {
+        await syncVisiblePlaces()
+        if (!cancelled) setLoadPhase('ready')
+      }
+    })()
     const map = mapRef.current
     if (!map) return
     const onMove = () => {
@@ -871,10 +961,11 @@ export default function MapApp() {
     map.on('moveend', onMove)
     map.on('zoomend', onMove)
     return () => {
+      cancelled = true
       map.off('moveend', onMove)
       map.off('zoomend', onMove)
     }
-  }, [mapReady, syncVisiblePlaces])
+  }, [mapReady, syncVisiblePlaces, splitPlaces, activePlaceId, loadPlaceChunk, publishVisible])
 
   useEffect(() => {
     applyFilter()
@@ -892,7 +983,8 @@ export default function MapApp() {
         const meta = await fetch('/api/schedule-meta', { cache: 'no-store' }).then((r) => r.json())
         if (!city) return
         if (meta.today !== city.today || meta.updatedAt !== city.updatedAt) {
-          const fresh = await fetch('/api/city', { cache: 'no-store' }).then((r) => r.json())
+          const bust = encodeURIComponent(String(meta.updatedAt || Date.now()))
+          const fresh = await fetch(`/api/city?v=${bust}`, { cache: 'no-store' }).then((r) => r.json())
           if (fresh.today === meta.today && fresh.updatedAt === meta.updatedAt) {
             window.location.reload()
           }
@@ -1033,14 +1125,38 @@ export default function MapApp() {
   if (error) {
     return <div className="flex h-dvh items-center justify-center p-6 text-center text-red-700">{error}</div>
   }
-  if (!city) {
-    return <div className="flex h-dvh items-center justify-center text-muted">Завантаження карти…</div>
-  }
 
-  const dayIso = scheduleDay === 'tomorrow' ? city.tomorrow : city.today
+  const dayIso = city ? (scheduleDay === 'tomorrow' ? city.tomorrow : city.today) : null
   const horizonStep = Math.min(DAY_STEPS - 1, Math.floor(minute / STEP_MIN))
+  const showLoader = loadPhase !== 'ready'
 
-  const panel = (
+  const panelSkeleton = (
+    <>
+      <div className="flex items-center justify-between gap-2 px-4 pt-3">
+        <p className="m-0 text-[11px] font-bold uppercase tracking-[0.08em] text-muted">ДТЕК ДнЕМ</p>
+        <ThemeToggle compact className="px-2 py-1 text-xs" />
+      </div>
+      <div className="space-y-3 px-4 py-4">
+        <div className="h-4 w-2/5 animate-pulse rounded bg-line" />
+        <div className="h-11 w-full animate-pulse rounded-[10px] bg-line" />
+        <div className="flex gap-2">
+          <div className="h-9 flex-1 animate-pulse rounded-lg bg-line" />
+          <div className="h-9 flex-1 animate-pulse rounded-lg bg-line" />
+        </div>
+        <div className="h-4 w-4/5 animate-pulse rounded bg-line" />
+      </div>
+      <div className="mx-4 h-24 animate-pulse rounded-xl bg-line" />
+      <div className="mt-4 space-y-2 px-4">
+        {Array.from({ length: 6 }, (_, i) => (
+          <div key={i} className="h-12 animate-pulse rounded-lg bg-line" />
+        ))}
+      </div>
+    </>
+  )
+
+  const panel = !city ? (
+    panelSkeleton
+  ) : (
     <>
       <div className="flex items-center justify-between gap-2 px-4 pt-3">
         <p className="m-0 text-[11px] font-bold uppercase tracking-[0.08em] text-muted">ДТЕК ДнЕМ</p>
@@ -1260,82 +1376,103 @@ export default function MapApp() {
         />
       )}
 
-      <div ref={mapNode} className="h-full min-h-0 w-full" />
+      <div ref={mapNode} className="h-full min-h-0 w-full bg-page" />
 
-      <button
-        type="button"
-        className="fixed bottom-[calc(7.5rem+env(safe-area-inset-bottom))] right-3 z-20 rounded-full border border-line bg-panel px-4 py-2 text-sm font-semibold shadow md:hidden"
-        onClick={() => setPanelOpen(true)}
-      >
-        Групи
-      </button>
-
-      <div className="fixed inset-x-0 bottom-0 z-20 space-y-2 border-t border-line bg-dock p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] backdrop-blur md:hidden">
-        <select
-          className="w-full rounded-[10px] border border-line bg-surface px-2.5 py-2 text-base font-semibold"
-          value={activePlaceId}
-          onChange={(e) => focusPlace(e.target.value)}
+      {showLoader && (
+        <div
+          className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center bg-page/55 p-4 backdrop-blur-[2px]"
+          aria-live="polite"
+          aria-busy="true"
         >
-          {places.map((place) => (
-            <option key={place.id} value={place.id}>
-              {place.label}
-            </option>
-          ))}
-        </select>
-        <div className="flex items-center gap-2">
-          <button type="button" className="rounded-lg border border-line px-2 py-1 font-bold" onClick={() => nudge(-1)}>
-            −
-          </button>
-          <input
-            type="range"
-            min={0}
-            max={DAY_STEPS - 1}
-            value={horizonStep}
-            className="w-full"
-            onChange={(e) => onHorizonChange(Number(e.target.value))}
-          />
-          <button type="button" className="rounded-lg border border-line px-2 py-1 font-bold" onClick={() => nudge(1)}>
-            +
-          </button>
-          <button type="button" className="rounded-lg border border-line px-2 py-1 text-sm font-semibold" onClick={jumpToNow}>
-            {clockLabel(minute)}
-          </button>
-        </div>
-        {city.hasTomorrow && (
-          <div className="flex gap-2">
-            <button
-              type="button"
-              className={`flex-1 rounded-lg border px-2 py-1 text-xs font-semibold ${scheduleDay === 'today' ? 'border-ink bg-ink text-panel' : 'border-line'}`}
-              onClick={() => setScheduleDay('today')}
-            >
-              Сьогодні
-            </button>
-            <button
-              type="button"
-              className={`flex-1 rounded-lg border px-2 py-1 text-xs font-semibold ${scheduleDay === 'tomorrow' ? 'border-ink bg-ink text-panel' : 'border-line'}`}
-              onClick={() => {
-                setScheduleDay('tomorrow')
-                setFollowNow(false)
-              }}
-            >
-              Завтра
-            </button>
+          <div className="pointer-events-auto flex min-w-[12rem] max-w-xs flex-col items-center gap-3 rounded-2xl border border-line bg-panel px-6 py-5 shadow-lg">
+            <div
+              className="h-9 w-9 animate-spin rounded-full border-2 border-line border-t-ink"
+              aria-hidden
+            />
+            <p className="m-0 text-sm font-semibold text-ink">Завантаження карти</p>
+            <p className="m-0 text-xs text-muted">{LOAD_PHASE_HINT[loadPhase]}</p>
           </div>
-        )}
-        <div className="flex flex-wrap gap-1">
-          {litGroups.slice(0, 12).map((group) => (
-            <button
-              key={group.id}
-              type="button"
-              className="rounded-full border border-line bg-surface px-2 py-0.5 text-xs font-semibold"
-              style={{ borderColor: group.color }}
-              onClick={() => toggleGroup(group.id)}
-            >
-              {groupLabel(group.id)}
-            </button>
-          ))}
         </div>
-      </div>
+      )}
+
+      {city && (
+        <>
+          <button
+            type="button"
+            className="fixed bottom-[calc(7.5rem+env(safe-area-inset-bottom))] right-3 z-20 rounded-full border border-line bg-panel px-4 py-2 text-sm font-semibold shadow md:hidden"
+            onClick={() => setPanelOpen(true)}
+          >
+            Групи
+          </button>
+
+          <div className="fixed inset-x-0 bottom-0 z-20 space-y-2 border-t border-line bg-dock p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] backdrop-blur md:hidden">
+            <select
+              className="w-full rounded-[10px] border border-line bg-surface px-2.5 py-2 text-base font-semibold"
+              value={activePlaceId}
+              onChange={(e) => focusPlace(e.target.value)}
+            >
+              {places.map((place) => (
+                <option key={place.id} value={place.id}>
+                  {place.label}
+                </option>
+              ))}
+            </select>
+            <div className="flex items-center gap-2">
+              <button type="button" className="rounded-lg border border-line px-2 py-1 font-bold" onClick={() => nudge(-1)}>
+                −
+              </button>
+              <input
+                type="range"
+                min={0}
+                max={DAY_STEPS - 1}
+                value={horizonStep}
+                className="w-full"
+                onChange={(e) => onHorizonChange(Number(e.target.value))}
+              />
+              <button type="button" className="rounded-lg border border-line px-2 py-1 font-bold" onClick={() => nudge(1)}>
+                +
+              </button>
+              <button type="button" className="rounded-lg border border-line px-2 py-1 text-sm font-semibold" onClick={jumpToNow}>
+                {clockLabel(minute)}
+              </button>
+            </div>
+            {city.hasTomorrow && (
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  className={`flex-1 rounded-lg border px-2 py-1 text-xs font-semibold ${scheduleDay === 'today' ? 'border-ink bg-ink text-panel' : 'border-line'}`}
+                  onClick={() => setScheduleDay('today')}
+                >
+                  Сьогодні
+                </button>
+                <button
+                  type="button"
+                  className={`flex-1 rounded-lg border px-2 py-1 text-xs font-semibold ${scheduleDay === 'tomorrow' ? 'border-ink bg-ink text-panel' : 'border-line'}`}
+                  onClick={() => {
+                    setScheduleDay('tomorrow')
+                    setFollowNow(false)
+                  }}
+                >
+                  Завтра
+                </button>
+              </div>
+            )}
+            <div className="flex flex-wrap gap-1">
+              {litGroups.slice(0, 12).map((group) => (
+                <button
+                  key={group.id}
+                  type="button"
+                  className="rounded-full border border-line bg-surface px-2 py-0.5 text-xs font-semibold"
+                  style={{ borderColor: group.color }}
+                  onClick={() => toggleGroup(group.id)}
+                >
+                  {groupLabel(group.id)}
+                </button>
+              ))}
+            </div>
+          </div>
+        </>
+      )}
     </div>
   )
 }

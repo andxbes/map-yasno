@@ -3,8 +3,8 @@
 import Database from 'better-sqlite3'
 import { existsSync, mkdirSync } from 'node:fs'
 import path from 'node:path'
-import { readEnvLocalKey } from '../env'
-import { resolveSqlitePath } from '../paths'
+import { readEnvLocalKey } from '@/lib/env'
+import { resolveSqlitePath } from '@/lib/paths'
 import { applySchema } from './schema'
 
 /** @type {import('better-sqlite3').Database | null} */

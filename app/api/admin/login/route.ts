@@ -4,8 +4,8 @@ import {
   attemptAdminLogin,
   checkLoginAllowed,
   clientIp,
-} from '../../../../lib/admin-auth'
-import { loadProjectEnvSync } from '../../../../lib/env'
+} from '@/lib/admin-auth'
+import { loadProjectEnvSync } from '@/lib/env'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'

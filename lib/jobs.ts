@@ -19,6 +19,7 @@ import {
 } from './db/index'
 import { loadProjectEnvSync } from './env'
 import { extractGroupDriftFromLog } from './group-drift'
+import { clearPlaceChunkCache } from './place-chunks'
 import { ROOT, resolveSqlitePath } from './paths'
 
 loadProjectEnvSync()
@@ -114,6 +115,7 @@ export async function runScheduleRefresh({ reason = 'manual', forceBuild = false
       if (forceBuild || changed) {
         const build = await runNodeScript('scripts/build-map.js', [], { onProgress })
         log += build.log + '\n'
+        clearPlaceChunkCache()
       } else {
         log += 'map:build skipped (schedule unchanged)\n'
       }
@@ -159,6 +161,7 @@ export async function runHousesRebuild({ places = [], build = true } = {}) {
       if (build) {
         const built = await runNodeScript('scripts/build-map.js', [], { onProgress })
         log += built.log + '\n'
+        clearPlaceChunkCache()
       }
       const { rows: drift, log: cleaned } = extractGroupDriftFromLog(log)
       const message = drift?.length ? `done · drift ${drift.length}` : 'done'
@@ -199,6 +202,7 @@ export async function runMapBuild({ places = [] } = {}) {
   const promise = (async () => {
     try {
       const built = await runNodeScript('scripts/build-map.js', args, { onProgress })
+      clearPlaceChunkCache()
       finishJobRun(jobId, { status: 'ok', message: 'map built', logText: built.log }, db)
       return { ok: true, log: built.log }
     } catch (error) {
@@ -280,6 +284,7 @@ export async function runPlaceDump(placeId) {
       // Full map rebuild so other settlements stay in map.json (merge also supports --place=).
       const build = await runNodeScript('scripts/build-map.js', [], { onProgress })
       log += build.log + '\n'
+      clearPlaceChunkCache()
       const { rows: drift, log: cleaned } = extractGroupDriftFromLog(log)
       const message = drift?.length ? `done · drift ${drift.length}` : 'done'
       finishJobRun(jobId, { status: 'ok', message, logText: cleaned }, db)

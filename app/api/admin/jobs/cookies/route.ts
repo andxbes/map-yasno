@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
-import { isAdminRequest } from '../../../../../lib/admin-auth'
-import { loadProjectEnvSync } from '../../../../../lib/env'
-import { runCookiesRefresh } from '../../../../../lib/jobs'
+import { isAdminRequest } from '@/lib/admin-auth'
+import { loadProjectEnvSync } from '@/lib/env'
+import { runCookiesRefresh } from '@/lib/jobs'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'

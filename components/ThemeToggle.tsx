@@ -8,7 +8,7 @@ import {
   persistThemeMode,
   readThemeMode,
   type ThemeMode,
-} from '../lib/theme'
+} from '@/lib/theme'
 
 type Props = {
   className?: string

@@ -32,9 +32,9 @@ import { randomBytes } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { getDb, getDtekCookie, loadStateFromDb, saveStateToDb, setMetaJson } from '../lib/db/index.ts'
-import { loadProjectEnvSync } from '../lib/env.ts'
-import { resolveSqlitePath } from '../lib/paths.ts'
+import { getDb, getDtekCookie, loadStateFromDb, saveStateToDb, setMetaJson } from '@/lib/db/index.ts'
+import { loadProjectEnvSync } from '@/lib/env.ts'
+import { resolveSqlitePath } from '@/lib/paths.ts'
 import { dtekHttpsRequest } from './dtek-http.js'
 import {
   classifyDtekBlock,

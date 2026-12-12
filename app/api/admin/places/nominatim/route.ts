@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
-import { isAdminRequest } from '../../../../../lib/admin-auth'
-import { loadProjectEnvSync } from '../../../../../lib/env'
-import { slugifyPlaceId } from '../../../../../lib/places-config'
+import { isAdminRequest } from '@/lib/admin-auth'
+import { loadProjectEnvSync } from '@/lib/env'
+import { slugifyPlaceId } from '@/lib/places-config'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'

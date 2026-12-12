@@ -13,9 +13,9 @@ import {
   getOutageCache,
   loadStateFromDb,
   setOutageCache,
-} from '../lib/db/index.ts'
-import { loadProjectEnvSync } from '../lib/env.ts'
-import { resolveSqlitePath } from '../lib/paths.ts'
+} from '@/lib/db/index.ts'
+import { loadProjectEnvSync } from '@/lib/env.ts'
+import { resolveSqlitePath } from '@/lib/paths.ts'
 import { dtekHttpsRequest } from './dtek-http.js'
 import { classifyDtekBlock, dtekBlockedError, looksLikeWafBody } from './dtek-waf.js'
 import { loadPlaces } from './places.js'

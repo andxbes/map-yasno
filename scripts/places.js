@@ -7,7 +7,7 @@ import {
   getPlaceById,
   listPlaces,
   validatePlace,
-} from '../lib/places-config.ts'
+} from '@/lib/places-config.ts'
 
 /**
  * @typedef {{ id: string, label: string, enabled?: boolean, center: [number, number], zoom: number, dtekCities: string[], streetDtekCities?: string[], osm: { areaId?: number, bbox?: [number, number, number, number], file: string, streetsFile?: string } }} Place

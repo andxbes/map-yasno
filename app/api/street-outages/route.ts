@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server'
-import { loadProjectEnvSync } from '../../../lib/env'
+import { loadProjectEnvSync } from '@/lib/env'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'

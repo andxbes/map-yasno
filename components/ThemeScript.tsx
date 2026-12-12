@@ -1,4 +1,4 @@
-import { THEME_KEY } from '../lib/theme'
+import { THEME_KEY } from '@/lib/theme'
 
 /** Runs before paint to avoid light→dark flash. */
 export default function ThemeScript() {

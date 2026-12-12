@@ -10,7 +10,7 @@
 import { spawn } from 'node:child_process'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { loadProjectEnvSync } from '../lib/env.ts'
+import { loadProjectEnvSync } from '@/lib/env.ts'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 loadProjectEnvSync()
