@@ -538,16 +538,20 @@ async function refreshSchedulePipeline() {
     )
     await runNode(path.join(ROOT, 'scripts/dump-dtek.mjs'), ['--phase=schedule'])
     const afterDump = await readScheduleMetaFromDump()
-    await writeScheduleMetaFile(afterDump)
     const fetch = await readFetchStatus()
     const changed =
       afterDump.today !== before.today || afterDump.updatedAt !== before.updatedAt
     if (!changed) {
+      // Keep sidecar in sync with dump, but never publish a newer stamp before map.json.
+      await writeScheduleMetaFile(afterDump)
       console.log(
         `schedule: no newer fact (still today=${afterDump.today || '∅'} updated=${afterDump.updatedAt || '?'}) — skip map:build`,
       )
       return { meta: afterDump, fetch }
     }
+    // Tabs poll /schedule-meta.json and reload when it advances. Publish only after
+    // map:build rewrites map.json + schedule-meta together — otherwise the tab
+    // reloads into the old city.json (and may loop while the build still runs).
     console.log(`schedule: map:build (today=${afterDump.today || '?'})`)
     await runNode(path.join(ROOT, 'scripts/build-map.mjs'))
     const afterBuild = (await readScheduleMetaFile()) || afterDump

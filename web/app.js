@@ -686,7 +686,7 @@ function jumpToNow() {
   refreshView()
 }
 
-/** Groups whose on/off edges ←/→ and ± jump to (selection, else all painted groups). */
+/** Groups whose on/off edges the ± buttons and Ctrl +/− jump to (selection, else all painted groups). */
 function nudgeGroupIds() {
   if (selected.size) return [...selected]
   return city.groups.filter((group) => (group.onMap || 0) > 0).map((group) => group.id)
@@ -756,7 +756,14 @@ const map = new maplibregl.Map({
   center: placeById.get(activePlaceId)?.center || [34.61, 48.52],
   zoom: placeById.get(activePlaceId)?.zoom ?? 12,
 })
-map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right')
+map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right')
+map.keyboard.disable()
+const compass = document.querySelector('.maplibregl-ctrl-compass')
+if (compass) {
+  const label = 'Скинути нахил і поворот'
+  compass.title = label
+  compass.setAttribute('aria-label', label)
+}
 mapReady = true
 
 function matchColor() {
@@ -1452,20 +1459,132 @@ for (const button of document.querySelectorAll('[data-nudge]')) {
   })
 }
 
-// Arrow keys jump to previous/next on↔off edge. Capture before MapLibre pans the map.
+// MapLibre 4.7 restarts each keydown from the live zoom, so holding +/− lands on the same step.
+// Own the keys: Ctrl +/− steps the schedule, bare +/− zooms (and repeats), arrows pan.
+const PAN_PX = 100
+const BEARING_STEP = 15
+const PITCH_STEP = 10
+const KEY_REPEAT_MS = 180
+
+let zoomTarget = null
+let pitchTarget = null
+let bearingTarget = null
+let zoomRepeatAt = 0
+let pitchRepeatAt = 0
+let bearingRepeatAt = 0
+
+function allowKeyRepeat(event, readyAt) {
+  if (!event.repeat) return true
+  return performance.now() >= readyAt
+}
+
+function blocksMapKeys(el) {
+  if (!(el instanceof HTMLElement)) return false
+  if (el.isContentEditable) return true
+  if (el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) return true
+  if (el instanceof HTMLInputElement && el.type !== 'checkbox' && el.type !== 'radio') return true
+  return false
+}
+
+/** Same keys MapLibre zooms with, plus a literal +/− on other layouts. */
+function plusMinusDirection(event) {
+  switch (event.code) {
+    case 'NumpadAdd':
+    case 'Equal':
+      return 1
+    case 'NumpadSubtract':
+    case 'Minus':
+      return -1
+    default:
+      break
+  }
+  if (event.key === '+' || event.key === '=') return 1
+  if (event.key === '-' || event.key === '_') return -1
+  return 0
+}
+
+function easeMap(options) {
+  map.easeTo({
+    duration: 300,
+    easing: (t) => t * (2 - t),
+    essential: true,
+    ...options,
+  })
+}
+
 document.addEventListener(
   'keydown',
   (event) => {
-    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+    const zoomDir = plusMinusDirection(event)
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && zoomDir) {
+      if (blocksMapKeys(event.target)) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (!event.repeat) nudgeMinute(zoomDir)
+      return
+    }
     if (event.altKey || event.ctrlKey || event.metaKey) return
-    const el = event.target
-    if (el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) return
-    if (el instanceof HTMLInputElement && el.type !== 'range' && el.type !== 'checkbox') return
+    if (blocksMapKeys(event.target)) return
+
+    if (zoomDir) {
+      event.preventDefault()
+      event.stopPropagation()
+      if (!allowKeyRepeat(event, zoomRepeatAt)) return
+      zoomRepeatAt = performance.now() + KEY_REPEAT_MS
+      const step = event.shiftKey ? 2 : 1
+      if (zoomTarget == null) zoomTarget = map.getZoom()
+      zoomTarget = Math.min(map.getMaxZoom(), Math.max(map.getMinZoom(), zoomTarget + zoomDir * step))
+      easeMap({ zoom: zoomTarget })
+      return
+    }
+
+    let xDir = 0
+    let yDir = 0
+    if (event.key === 'ArrowLeft') xDir = -1
+    else if (event.key === 'ArrowRight') xDir = 1
+    else if (event.key === 'ArrowUp') yDir = -1
+    else if (event.key === 'ArrowDown') yDir = 1
+    else return
+
     event.preventDefault()
-    nudgeMinute(event.key === 'ArrowRight' ? 1 : -1)
+    event.stopPropagation()
+
+    if (event.shiftKey && xDir) {
+      if (!allowKeyRepeat(event, bearingRepeatAt)) return
+      bearingRepeatAt = performance.now() + KEY_REPEAT_MS
+      if (bearingTarget == null) bearingTarget = map.getBearing()
+      bearingTarget += xDir * BEARING_STEP
+      easeMap({ bearing: bearingTarget })
+      return
+    }
+    if (event.shiftKey && yDir) {
+      if (!allowKeyRepeat(event, pitchRepeatAt)) return
+      pitchRepeatAt = performance.now() + KEY_REPEAT_MS
+      if (pitchTarget == null) pitchTarget = map.getPitch()
+      // ArrowUp pitches up (look toward the horizon), ArrowDown flattens.
+      pitchTarget = Math.min(
+        map.getMaxPitch(),
+        Math.max(map.getMinPitch(), pitchTarget + -yDir * PITCH_STEP),
+      )
+      easeMap({ pitch: pitchTarget })
+      return
+    }
+
+    pitchTarget = null
+    bearingTarget = null
+    easeMap({
+      center: map.getCenter(),
+      offset: [-xDir * PAN_PX, -yDir * PAN_PX],
+    })
   },
   true,
 )
+
+document.addEventListener('keyup', (event) => {
+  if (plusMinusDirection(event)) zoomTarget = null
+  if (event.key === 'ArrowUp' || event.key === 'ArrowDown') pitchTarget = null
+  if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') bearingTarget = null
+})
 
 list.addEventListener('toggle', (event) => {
   const details = event.target
@@ -1588,13 +1707,28 @@ function armMinuteTimer() {
 armMinuteTimer()
 
 /** After server cron refreshes map.json, reload the tab so sidebar date/slots catch up. */
+let scheduleReloadArmed = false
+
 async function checkScheduleMeta() {
+  if (scheduleReloadArmed) return
   try {
     const res = await fetch('/schedule-meta.json', { cache: 'no-store' })
     if (!res.ok) return
     const meta = await res.json()
     if (!meta?.today) return
     if (meta.today === city.today && meta.updatedAt === city.updatedAt) return
+    // Meta can briefly lead city.json while map:build still runs — wait until both match.
+    const cityRes = await fetch('/city.json', { cache: 'no-store' })
+    if (!cityRes.ok) return
+    const next = await cityRes.json()
+    if (next?.today !== meta.today || next?.updatedAt !== meta.updatedAt) {
+      console.info('schedule: meta ahead of city.json, waiting for build', meta, {
+        cityToday: next?.today,
+        cityUpdatedAt: next?.updatedAt,
+      })
+      return
+    }
+    scheduleReloadArmed = true
     console.info('schedule: newer map on disk', meta, '— reloading')
     location.reload()
   } catch {
