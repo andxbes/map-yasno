@@ -31,7 +31,7 @@ export function osmStreetsFile(place) {
 
 /** @typedef {{ place: Place, cities: string[], streetsTotal: number, streetsDone: number, streetsPending: number, houses: number, complete: boolean, known: boolean }} PlaceCoverage */
 
-function loadConfig() {
+export function loadPlaces() {
   const raw = JSON.parse(readFileSync(PLACES_CONFIG_PATH, 'utf8'))
   if (!Array.isArray(raw.places) || !raw.places.length) {
     throw new Error(`config/places.json: expected non-empty "places" array`)
@@ -49,8 +49,8 @@ function loadConfig() {
   return raw.places
 }
 
-/** @type {Place[]} */
-export const PLACES = loadConfig()
+/** @type {Place[]} — snapshot at process start; prefer loadPlaces() after admin edits. */
+export const PLACES = loadPlaces()
 
 /** Enabled places only (default dump/build set). */
 export const ENABLED_PLACES = PLACES.filter((place) => place.enabled !== false)
@@ -58,19 +58,22 @@ export const ENABLED_PLACES = PLACES.filter((place) => place.enabled !== false)
 /** @type {Map<string, Place>} */
 export const PLACE_BY_ID = new Map(PLACES.map((place) => [place.id, place]))
 
-export function listPlaceIds(places = PLACES) {
+export function listPlaceIds(places = loadPlaces()) {
   return places.map((place) => place.id).join(', ')
 }
 
 /**
  * Resolve --place=auly,kamianske (comma-separated ids) → Place[].
- * Empty / "all" → all enabled places.
+ * Empty / "all" → all enabled places. Always re-reads config/places.json.
  * @param {string} raw
  * @param {{ includeDisabled?: boolean }} [opts]
  */
 export function resolvePlaces(raw, opts = {}) {
+  const all = loadPlaces()
+  const enabled = all.filter((place) => place.enabled !== false)
+  const byId = new Map(all.map((place) => [place.id, place]))
   const text = String(raw || '').trim()
-  const pool = opts.includeDisabled ? PLACES : ENABLED_PLACES
+  const pool = opts.includeDisabled ? all : enabled
   if (!text || text === 'all') return [...pool]
 
   const ids = text
@@ -79,9 +82,9 @@ export function resolvePlaces(raw, opts = {}) {
     .filter(Boolean)
   const out = []
   for (const id of ids) {
-    const place = PLACE_BY_ID.get(id)
+    const place = byId.get(id)
     if (!place) {
-      throw new Error(`unknown --place=${id} (known: ${listPlaceIds(PLACES)})`)
+      throw new Error(`unknown --place=${id} (known: ${listPlaceIds(all)})`)
     }
     out.push(place)
   }

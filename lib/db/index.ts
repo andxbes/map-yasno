@@ -1,0 +1,440 @@
+// @ts-nocheck
+import Database from 'better-sqlite3'
+import { existsSync, mkdirSync } from 'node:fs'
+import path from 'node:path'
+import { resolveSqlitePath } from '../paths'
+import { applySchema } from './schema'
+
+/** @type {import('better-sqlite3').Database | null} */
+let cached = null
+let cachedPath = null
+
+export function getDb(dbPath = resolveSqlitePath()) {
+  if (cached && cachedPath === dbPath) return cached
+  if (cached) {
+    try {
+      cached.close()
+    } catch {
+      // ignore
+    }
+  }
+  mkdirSync(path.dirname(dbPath), { recursive: true })
+  const db = new Database(dbPath)
+  db.pragma('journal_mode = WAL')
+  db.pragma('foreign_keys = ON')
+  applySchema(db)
+  cached = db
+  cachedPath = dbPath
+  return db
+}
+
+export function closeDb() {
+  if (!cached) return
+  try {
+    cached.close()
+  } catch {
+    // ignore
+  }
+  cached = null
+  cachedPath = null
+}
+
+export function dbExists(dbPath = resolveSqlitePath()) {
+  return existsSync(dbPath)
+}
+
+export function getMeta(db, key, fallback = null) {
+  const row = db.prepare('SELECT value FROM meta WHERE key = ?').get(key)
+  return row ? row.value : fallback
+}
+
+export function setMeta(db, key, value) {
+  db.prepare(
+    `INSERT INTO meta (key, value) VALUES (?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+  ).run(key, value == null ? '' : String(value))
+}
+
+export function getMetaJson(db, key, fallback = null) {
+  const raw = getMeta(db, key)
+  if (raw == null || raw === '') return fallback
+  try {
+    return JSON.parse(raw)
+  } catch {
+    return fallback
+  }
+}
+
+export function setMetaJson(db, key, value) {
+  setMeta(db, key, JSON.stringify(value))
+}
+
+/** Load dump-compatible in-memory state from SQLite. */
+export function loadStateFromDb(db = getDb()) {
+  const meta = {
+    source: getMeta(db, 'source') || 'https://www.dtek-dnem.com.ua/ua/shutdowns',
+    startedAt: getMeta(db, 'startedAt') || new Date().toISOString(),
+    updatedAt: getMeta(db, 'updatedAt') || null,
+    scheduleUpdatedAt: getMeta(db, 'scheduleUpdatedAt') || null,
+    today: getMeta(db, 'today') || null,
+  }
+  const stats = getMetaJson(db, 'stats', { requests: 0, streetQueries: 0, errors: 0 })
+  const legend = getMetaJson(db, 'legend', {})
+  const fetchStatus = getMetaJson(db, 'fetchStatus', null)
+
+  /** @type {Record<string, string[]>} */
+  const streetsByCity = {}
+  for (const row of db.prepare('SELECT city, street FROM streets_by_city ORDER BY city, street').all()) {
+    if (!streetsByCity[row.city]) streetsByCity[row.city] = []
+    streetsByCity[row.city].push(row.street)
+  }
+
+  /** @type {Record<string, object[]>} */
+  const housesByStreet = {}
+  for (const row of db
+    .prepare(
+      `SELECT city, street, house, group_id, groups_json, multi, sub_type, start_text, end_text
+       FROM houses`,
+    )
+    .all()) {
+    const key = `${row.city}\n${row.street}`
+    if (!housesByStreet[key]) housesByStreet[key] = []
+    let groups = []
+    try {
+      groups = JSON.parse(row.groups_json || '[]')
+    } catch {
+      groups = []
+    }
+    housesByStreet[key].push({
+      house: row.house,
+      group: row.group_id,
+      groups,
+      multi: Boolean(row.multi),
+      subType: row.sub_type,
+      start: row.start_text,
+      end: row.end_text,
+    })
+  }
+
+  const doneStreets = db
+    .prepare('SELECT city, street FROM done_streets')
+    .all()
+    .map((row) => `${row.city}\n${row.street}`)
+
+  /** @type {Record<string, Record<string, { hours: object, slots: object[] }>>} */
+  const days = {}
+  for (const row of db.prepare('SELECT date, group_id, hours_json FROM schedule_hours').all()) {
+    if (!days[row.date]) days[row.date] = {}
+    let hours = {}
+    try {
+      hours = JSON.parse(row.hours_json || '{}')
+    } catch {
+      hours = {}
+    }
+    days[row.date][row.group_id] = { hours, slots: [] }
+  }
+  for (const row of db
+    .prepare(
+      `SELECT date, group_id, start_min, end_min, status
+       FROM schedule_slots ORDER BY date, group_id, start_min`,
+    )
+    .all()) {
+    if (!days[row.date]) days[row.date] = {}
+    if (!days[row.date][row.group_id]) {
+      days[row.date][row.group_id] = { hours: {}, slots: [] }
+    }
+    days[row.date][row.group_id].slots.push({
+      start: row.start_min,
+      end: row.end_min,
+      status: row.status,
+    })
+  }
+
+  const schedule = {
+    today: meta.today,
+    updatedAt: meta.scheduleUpdatedAt,
+    days,
+  }
+
+  return {
+    meta,
+    stats,
+    legend,
+    schedule,
+    streetsByCity,
+    housesByStreet,
+    doneStreets,
+    fetchStatus,
+  }
+}
+
+/** Persist dump-compatible state into SQLite (full replace of mutable tables). */
+export function saveStateToDb(state, db = getDb()) {
+  const tx = db.transaction(() => {
+    setMeta(db, 'source', state.meta?.source || '')
+    setMeta(db, 'startedAt', state.meta?.startedAt || '')
+    setMeta(db, 'updatedAt', state.meta?.updatedAt || '')
+    setMeta(db, 'scheduleUpdatedAt', state.schedule?.updatedAt || state.meta?.scheduleUpdatedAt || '')
+    setMeta(db, 'today', state.schedule?.today || state.meta?.today || '')
+    setMetaJson(db, 'stats', state.stats || { requests: 0, streetQueries: 0, errors: 0 })
+    setMetaJson(db, 'legend', state.legend || {})
+    if (state.fetchStatus) setMetaJson(db, 'fetchStatus', state.fetchStatus)
+
+    db.prepare('DELETE FROM streets_by_city').run()
+    const insertStreet = db.prepare(
+      'INSERT INTO streets_by_city (city, street) VALUES (?, ?)',
+    )
+    for (const [city, streets] of Object.entries(state.streetsByCity || {})) {
+      for (const street of streets || []) insertStreet.run(city, street)
+    }
+
+    db.prepare('DELETE FROM houses').run()
+    const insertHouse = db.prepare(
+      `INSERT INTO houses
+        (city, street, house, group_id, groups_json, multi, sub_type, start_text, end_text)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    for (const [key, rows] of Object.entries(state.housesByStreet || {})) {
+      const [city, street] = key.split('\n')
+      for (const row of rows || []) {
+        insertHouse.run(
+          city,
+          street,
+          String(row.house),
+          row.group ?? null,
+          JSON.stringify(row.groups || []),
+          row.multi ? 1 : 0,
+          row.subType ?? null,
+          row.start ?? null,
+          row.end ?? null,
+        )
+      }
+    }
+
+    db.prepare('DELETE FROM done_streets').run()
+    const insertDone = db.prepare('INSERT INTO done_streets (city, street) VALUES (?, ?)')
+    for (const key of state.doneStreets || []) {
+      const [city, street] = key.split('\n')
+      insertDone.run(city, street || '')
+    }
+
+    db.prepare('DELETE FROM schedule_hours').run()
+    db.prepare('DELETE FROM schedule_slots').run()
+    const insertHours = db.prepare(
+      'INSERT INTO schedule_hours (date, group_id, hours_json) VALUES (?, ?, ?)',
+    )
+    const insertSlot = db.prepare(
+      `INSERT INTO schedule_slots (date, group_id, start_min, end_min, status)
+       VALUES (?, ?, ?, ?, ?)`,
+    )
+    const days = state.schedule?.days || {}
+    for (const [date, byGroup] of Object.entries(days)) {
+      for (const [groupId, pack] of Object.entries(byGroup || {})) {
+        insertHours.run(date, groupId, JSON.stringify(pack.hours || {}))
+        for (const slot of pack.slots || []) {
+          insertSlot.run(date, groupId, slot.start, slot.end, slot.status)
+        }
+      }
+    }
+  })
+  tx()
+}
+
+export function listAddresses(db = getDb()) {
+  return db
+    .prepare(
+      `SELECT city, street, house, group_id AS "group", groups_json, multi, sub_type AS subType,
+              start_text AS start, end_text AS end
+       FROM houses`,
+    )
+    .all()
+    .map((row) => {
+      let groups = []
+      try {
+        groups = JSON.parse(row.groups_json || '[]')
+      } catch {
+        groups = []
+      }
+      return {
+        city: row.city,
+        street: row.street,
+        house: row.house,
+        group: row.group,
+        groups,
+        multi: Boolean(row.multi),
+        subType: row.subType,
+        start: row.start,
+        end: row.end,
+      }
+    })
+}
+
+export function getScheduleBundle(db = getDb()) {
+  const today = getMeta(db, 'today')
+  const updatedAt = getMeta(db, 'scheduleUpdatedAt')
+  const legend = getMetaJson(db, 'legend', {})
+  const dates = db
+    .prepare('SELECT DISTINCT date FROM schedule_slots ORDER BY date')
+    .all()
+    .map((row) => row.date)
+
+  /** @type {Record<string, Record<string, { slots: object[] }>>} */
+  const days = {}
+  for (const row of db
+    .prepare(
+      `SELECT date, group_id, start_min, end_min, status
+       FROM schedule_slots ORDER BY date, group_id, start_min`,
+    )
+    .all()) {
+    if (!days[row.date]) days[row.date] = {}
+    if (!days[row.date][row.group_id]) days[row.date][row.group_id] = { slots: [] }
+    days[row.date][row.group_id].slots.push({
+      start: row.start_min,
+      end: row.end_min,
+      status: row.status,
+    })
+  }
+
+  return { today, updatedAt, legend, dates, days }
+}
+
+export function searchDtekCities(query, limit = 40, db = getDb()) {
+  const needle = String(query || '')
+    .toLowerCase()
+    .replace(/['’ʼ`]/g, "'")
+    .trim()
+  const cities = db
+    .prepare('SELECT DISTINCT city FROM streets_by_city ORDER BY city')
+    .all()
+    .map((row) => row.city)
+  if (!needle) return cities.slice(0, limit)
+  const norm = (value) =>
+    String(value)
+      .toLowerCase()
+      .replace(/['’ʼ`]/g, "'")
+  return cities.filter((city) => norm(city).includes(needle)).slice(0, limit)
+}
+
+export function getScheduler(db = getDb()) {
+  return (
+    db.prepare('SELECT * FROM scheduler WHERE id = 1').get() || {
+      id: 1,
+      enabled: 1,
+      interval_ms: 3_600_000,
+      last_run_at: null,
+      next_run_at: null,
+      last_status: null,
+      last_message: null,
+    }
+  )
+}
+
+export function updateScheduler(patch, db = getDb()) {
+  const current = getScheduler(db)
+  db.prepare(
+    `UPDATE scheduler SET
+      enabled = ?,
+      interval_ms = ?,
+      last_run_at = ?,
+      next_run_at = ?,
+      last_status = ?,
+      last_message = ?
+     WHERE id = 1`,
+  ).run(
+    patch.enabled ?? current.enabled,
+    patch.interval_ms ?? current.interval_ms,
+    patch.last_run_at !== undefined ? patch.last_run_at : current.last_run_at,
+    patch.next_run_at !== undefined ? patch.next_run_at : current.next_run_at,
+    patch.last_status !== undefined ? patch.last_status : current.last_status,
+    patch.last_message !== undefined ? patch.last_message : current.last_message,
+  )
+  return getScheduler(db)
+}
+
+export function insertJobRun({ kind, status, places, message, logText }, db = getDb()) {
+  const info = db
+    .prepare(
+      `INSERT INTO job_runs (kind, status, places_json, started_at, finished_at, message, log_text)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      kind,
+      status,
+      places ? JSON.stringify(places) : null,
+      new Date().toISOString(),
+      status === 'running' ? null : new Date().toISOString(),
+      message || null,
+      logText || null,
+    )
+  return Number(info.lastInsertRowid)
+}
+
+export function finishJobRun(id, { status, message, logText }, db = getDb()) {
+  db.prepare(
+    `UPDATE job_runs SET status = ?, finished_at = ?, message = ?, log_text = ?
+     WHERE id = ?`,
+  ).run(status, new Date().toISOString(), message || null, logText || null, id)
+}
+
+export function listJobRuns(limit = 20, db = getDb()) {
+  return db
+    .prepare(
+      `SELECT id, kind, status, places_json, started_at, finished_at, message
+       FROM job_runs ORDER BY id DESC LIMIT ?`,
+    )
+    .all(limit)
+}
+
+export function getOutageCache(key, db = getDb()) {
+  const row = db
+    .prepare('SELECT payload_json, ok, expires_at FROM street_outage_cache WHERE cache_key = ?')
+    .get(key)
+  if (!row) return null
+  if (row.expires_at < Date.now()) {
+    db.prepare('DELETE FROM street_outage_cache WHERE cache_key = ?').run(key)
+    return null
+  }
+  try {
+    return { ok: Boolean(row.ok), payload: JSON.parse(row.payload_json) }
+  } catch {
+    return null
+  }
+}
+
+export function setOutageCache(key, payload, { ok = true, ttlMs = 600_000 } = {}, db = getDb()) {
+  db.prepare(
+    `INSERT INTO street_outage_cache (cache_key, payload_json, ok, expires_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(cache_key) DO UPDATE SET
+       payload_json = excluded.payload_json,
+       ok = excluded.ok,
+       expires_at = excluded.expires_at`,
+  ).run(key, JSON.stringify(payload), ok ? 1 : 0, Date.now() + ttlMs)
+}
+
+export function getAdminLockout(ip, db = getDb()) {
+  return (
+    db.prepare('SELECT ip, fail_count, locked_until FROM admin_lockout WHERE ip = ?').get(ip) || {
+      ip,
+      fail_count: 0,
+      locked_until: null,
+    }
+  )
+}
+
+export function recordAdminLoginFailure(ip, db = getDb()) {
+  const row = getAdminLockout(ip, db)
+  const now = Date.now()
+  if (row.locked_until && row.locked_until > now) return row
+  const failCount = (row.fail_count || 0) + 1
+  const lockedUntil = failCount >= 5 ? now + 10 * 60 * 1000 : null
+  db.prepare(
+    `INSERT INTO admin_lockout (ip, fail_count, locked_until) VALUES (?, ?, ?)
+     ON CONFLICT(ip) DO UPDATE SET fail_count = excluded.fail_count, locked_until = excluded.locked_until`,
+  ).run(ip, failCount >= 5 ? 0 : failCount, lockedUntil)
+  return getAdminLockout(ip, db)
+}
+
+export function clearAdminLockout(ip, db = getDb()) {
+  db.prepare('DELETE FROM admin_lockout WHERE ip = ?').run(ip)
+}

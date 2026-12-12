@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Refresh DTEK_COOKIE in config/serve.env.
+ * Refresh DTEK_COOKIE in .env.local.
  *
  * 1) Try Node via node:https
  * 2) If WAF — spawn system Chrome, open shutdowns; solve captcha in that window.
@@ -17,12 +17,13 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import net from 'node:net'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { loadProjectEnvSync, upsertEnvLocal } from '../lib/env.ts'
+import { ENV_LOCAL_PATH } from '../lib/paths.ts'
 import { dtekHttpsRequest } from './dtek-http.mjs'
 import { classifyDtekBlock, looksLikeGeoBlock, looksLikeWafBody } from './dtek-waf.mjs'
-import { loadEnvFile } from './load-env.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const SERVE_ENV_PATH = path.join(ROOT, 'config', 'serve.env')
+const SERVE_ENV_PATH = ENV_LOCAL_PATH
 const PAGE = 'https://www.dtek-dnem.com.ua/ua/shutdowns'
 const AJAX = 'https://www.dtek-dnem.com.ua/ua/ajax'
 const COOKIE_URL = 'https://www.dtek-dnem.com.ua'
@@ -34,7 +35,7 @@ const KEEP_CHROME = process.env.DTEK_COOKIES_KEEP_CHROME === '1'
 const CDP_URL_ENV = String(process.env.DTEK_COOKIES_CDP || '').trim()
 const PROFILE_DIR = path.join(ROOT, 'config', 'chrome-cookies-profile')
 
-loadEnvFile(SERVE_ENV_PATH)
+loadProjectEnvSync()
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
@@ -81,19 +82,8 @@ function resolveChromeBinary() {
   return 'google-chrome-stable'
 }
 
-function quoteEnvValue(value) {
-  return `"${String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
-}
-
 function upsertServeEnv(key, value) {
-  mkdirSync(path.dirname(SERVE_ENV_PATH), { recursive: true })
-  const line = `${key}=${quoteEnvValue(value)}`
-  let text = existsSync(SERVE_ENV_PATH) ? readFileSync(SERVE_ENV_PATH, 'utf8') : ''
-  if (text.length && !text.endsWith('\n')) text += '\n'
-  const re = new RegExp(`^${key}=.*$`, 'm')
-  if (re.test(text)) text = text.replace(re, line)
-  else text += `${line}\n`
-  writeFileSync(SERVE_ENV_PATH, text.endsWith('\n') ? text : `${text}\n`)
+  upsertEnvLocal(key, value)
 }
 
 /** @param {Map<string, string>} jar */

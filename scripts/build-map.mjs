@@ -12,6 +12,9 @@
 import { access, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { getDb, getScheduleBundle, listAddresses } from '../lib/db/index.ts'
+import { loadProjectEnvSync } from '../lib/env.ts'
+import { resolveSqlitePath } from '../lib/paths.ts'
 import {
   ENABLED_PLACES,
   osmBuildingsFile,
@@ -20,6 +23,7 @@ import {
 } from './places.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+loadProjectEnvSync()
 const OVERPASS_ENDPOINTS = [
   'https://lz4.overpass-api.de/api/interpreter',
   'https://z.overpass-api.de/api/interpreter',
@@ -1020,13 +1024,33 @@ async function writeJsonAtomic(filePathAbs, value) {
   await rename(partial, filePathAbs)
 }
 
+function nextCalendarDay(isoDate) {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return null
+  const [y, m, d] = isoDate.split('-').map(Number)
+  const dt = new Date(Date.UTC(y, m - 1, d))
+  dt.setUTCDate(dt.getUTCDate() + 1)
+  return dt.toISOString().slice(0, 10)
+}
+
 async function main() {
-  const dumpPath = path.resolve(ROOT, arg('dump', 'data/dtek-dnem.json'))
   const outPath = path.resolve(ROOT, arg('out', 'data/map.json'))
   const placeArg = arg('place', '')
 
-  const dump = JSON.parse(await readFile(dumpPath, 'utf8'))
-  const allAddresses = dump.addresses || []
+  const db = getDb(resolveSqlitePath())
+  const allAddresses = listAddresses(db)
+  const scheduleBundle = getScheduleBundle(db)
+  const dump = {
+    meta: {
+      streetsCount: new Set(allAddresses.map((row) => `${row.city}\n${row.street}`)).size,
+      scheduleUpdatedAt: scheduleBundle.updatedAt,
+    },
+    legend: scheduleBundle.legend,
+    schedule: {
+      today: scheduleBundle.today,
+      updatedAt: scheduleBundle.updatedAt,
+      days: scheduleBundle.days,
+    },
+  }
   const citiesInDump = new Set(allAddresses.map((row) => row.city))
 
   const requested = placeArg ? resolvePlaces(placeArg) : ENABLED_PLACES
@@ -1127,8 +1151,14 @@ async function main() {
 
   const schedule = dump.schedule || {}
   const today = schedule.today
+  const tomorrow = nextCalendarDay(today)
   const day = today ? schedule.days?.[today] || {} : {}
-  const houseCounts = new Map(Object.keys(day).map((id) => [id, 0]))
+  const dayTomorrow =
+    tomorrow && schedule.days?.[tomorrow] ? schedule.days[tomorrow] : null
+  const hasTomorrow = Boolean(dayTomorrow && Object.keys(dayTomorrow).length)
+  const houseCounts = new Map()
+  for (const id of Object.keys(day)) houseCounts.set(id, 0)
+  if (dayTomorrow) for (const id of Object.keys(dayTomorrow)) houseCounts.set(id, houseCounts.get(id) || 0)
   const activeCitySet = new Set(activePlaces.flatMap((place) => place.dtekCities))
   for (const row of allAddresses) {
     if (!activeCitySet.has(row.city)) continue
@@ -1156,6 +1186,7 @@ async function main() {
       houses: houseCounts.get(id) || 0,
       onMap: onMap.get(id) || 0,
       slots: day[id]?.slots || [],
+      slotsTomorrow: hasTomorrow ? dayTomorrow[id]?.slots || [] : undefined,
     }
   })
 
@@ -1186,6 +1217,8 @@ async function main() {
     places: placeMeta,
     splitPlaces: true,
     today,
+    tomorrow: hasTomorrow ? tomorrow : null,
+    hasTomorrow,
     updatedAt: schedule.updatedAt || dump.meta?.scheduleUpdatedAt || null,
     legend: dump.legend || {},
     dtekHouses,
@@ -1208,6 +1241,8 @@ async function main() {
   const metaPath = path.join(path.dirname(outPath), 'schedule-meta.json')
   await writeJsonAtomic(metaPath, {
     today: payload.today || null,
+    tomorrow: payload.tomorrow || null,
+    hasTomorrow: payload.hasTomorrow || false,
     updatedAt: payload.updatedAt || null,
   })
 

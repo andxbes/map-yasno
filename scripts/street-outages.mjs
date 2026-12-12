@@ -11,21 +11,22 @@ import { existsSync, readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { getDb, getOutageCache, loadStateFromDb, setOutageCache } from '../lib/db/index.ts'
+import { loadProjectEnvSync } from '../lib/env.ts'
+import { ENV_LOCAL_PATH, resolveSqlitePath } from '../lib/paths.ts'
 import { dtekHttpsRequest } from './dtek-http.mjs'
 import { classifyDtekBlock, dtekBlockedError, looksLikeWafBody } from './dtek-waf.mjs'
-import { loadEnvFile } from './load-env.mjs'
 import { PLACES } from './places.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const SERVE_ENV_PATH = path.join(ROOT, 'config', 'serve.env')
-loadEnvFile(SERVE_ENV_PATH)
+const SERVE_ENV_PATH = ENV_LOCAL_PATH
+loadProjectEnvSync()
 
 const PAGE = 'https://www.dtek-dnem.com.ua/ua/shutdowns'
 const AJAX = 'https://www.dtek-dnem.com.ua/ua/ajax'
 const HTTP_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
 const COOKIE_FILE = path.join(ROOT, 'config', 'dtek.cookies')
-const CHECKPOINT = path.join(ROOT, 'data', 'checkpoint-dtek-dnem.json')
 
 const CACHE_MS = Math.max(
   60_000,
@@ -127,11 +128,39 @@ function pruneCache(now = Date.now()) {
 function rememberOk(key, payload) {
   pruneCache()
   cache.set(key, { at: Date.now(), ttl: CACHE_MS, payload })
+  try {
+    setOutageCache(key, payload, { ok: true, ttlMs: CACHE_MS }, getDb(resolveSqlitePath()))
+  } catch {
+    // optional persistence
+  }
 }
 
 function rememberErr(key, error) {
   pruneCache()
   cache.set(key, { at: Date.now(), ttl: NEGATIVE_CACHE_MS, error })
+  try {
+    setOutageCache(
+      key,
+      { message: error?.message || String(error) },
+      { ok: false, ttlMs: NEGATIVE_CACHE_MS },
+      getDb(resolveSqlitePath()),
+    )
+  } catch {
+    // optional
+  }
+}
+
+function readPersistentCache(key) {
+  try {
+    const hit = getOutageCache(key, getDb(resolveSqlitePath()))
+    if (!hit) return null
+    if (!hit.ok) {
+      return { at: Date.now(), ttl: NEGATIVE_CACHE_MS, error: new Error(hit.payload?.message || 'cached error') }
+    }
+    return { at: Date.now(), ttl: CACHE_MS, payload: hit.payload }
+  } catch {
+    return null
+  }
 }
 
 function sleep(ms) {
@@ -541,9 +570,9 @@ async function getSession() {
 async function loadStreetBook() {
   if (streetBook && Date.now() - streetBook.at < CACHE_MS) return streetBook.streetsByCity
   try {
-    const checkpoint = JSON.parse(await readFile(CHECKPOINT, 'utf8'))
-    if (checkpoint?.streetsByCity && typeof checkpoint.streetsByCity === 'object') {
-      streetBook = { at: Date.now(), streetsByCity: checkpoint.streetsByCity }
+    const state = loadStateFromDb(getDb(resolveSqlitePath()))
+    if (state?.streetsByCity && typeof state.streetsByCity === 'object') {
+      streetBook = { at: Date.now(), streetsByCity: state.streetsByCity }
       return streetBook.streetsByCity
     }
   } catch {
@@ -699,7 +728,14 @@ export async function getStreetOutages(city, street) {
   }
 
   const key = cacheKey(cityIn, streetIn)
-  const hit = cache.get(key)
+  let hit = cache.get(key)
+  if (!hit || Date.now() - hit.at >= hit.ttl) {
+    const persisted = readPersistentCache(key)
+    if (persisted) {
+      hit = persisted
+      cache.set(key, persisted)
+    }
+  }
   if (hit && Date.now() - hit.at < hit.ttl) {
     if (hit.error) throw hit.error
     return {

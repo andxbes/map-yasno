@@ -44,9 +44,12 @@ git clone https://github.com/andxbes/map-yasno.git
 cd map-yasno
 
 npm i 
-nano .env 
-npm run build 
-#npm run start &!
+cp .env.example .env.local   # ADMIN_PASSWORD, SQLITE_PATH, DTEK_COOKIE, …
+nano .env.local
+npm run db:import            # якщо ще немає SQLite
+npm run map:build
+npm run build
+# npm start &!
 ```
 
 `nano ~/.termux/boot/start-sshd` 
@@ -71,7 +74,8 @@ proot-distro login ubuntu -- bash -c "
         echo 'git pull successful, continuing...' && \
         npm i && \
         npm run map:refresh && \
-        npm run map;
+        npm run build && \
+        npm start;
 "
 ```
 

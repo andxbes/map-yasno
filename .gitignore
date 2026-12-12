@@ -1,5 +1,9 @@
 node_modules/
+.next/
 data/
+.env
+.env.local
+.env.*.local
 config/serve.env
 config/dtek.cookies
 config/chrome-cookies-profile/

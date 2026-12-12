@@ -22,23 +22,25 @@
  * (getStreets / getHomeNum). No browser automation.
  *
  * If Imperva lets the browser through but Node gets 403, seed cookies:
- *   DTEK_COOKIE=... in config/serve.env (preferred) or config/dtek.cookies
+ *   DTEK_COOKIE=... in .env.local (preferred) or config/dtek.cookies
  *
- * Checkpoint: data/checkpoint-dtek-dnem.json
- * Result:     data/dtek-dnem.json
+ * Source of truth: SQLite (SQLITE_PATH, default data/map-yasno.db)
+ * Optional JSON export: data/dtek-dnem.json (compat)
  */
 
 import { randomBytes } from 'node:crypto'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { getDb, loadStateFromDb, saveStateToDb, setMetaJson } from '../lib/db/index.ts'
+import { loadProjectEnvSync } from '../lib/env.ts'
+import { resolveSqlitePath } from '../lib/paths.ts'
 import { dtekHttpsRequest } from './dtek-http.mjs'
 import {
   classifyDtekBlock,
   dtekBlockedError,
   looksLikeWafBody,
 } from './dtek-waf.mjs'
-import { loadEnvFile } from './load-env.mjs'
 import {
   coverageForPlaces,
   dtekCitiesForPlaces,
@@ -51,7 +53,7 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(__dirname, '..')
 const DATA_DIR = path.join(ROOT, 'data')
-loadEnvFile(path.join(ROOT, 'config', 'serve.env'))
+loadProjectEnvSync()
 
 const PAGE = 'https://www.dtek-dnem.com.ua/ua/shutdowns'
 const AJAX = 'https://www.dtek-dnem.com.ua/ua/ajax'
@@ -104,11 +106,14 @@ function factHasScheduleData(fact) {
 }
 
 async function writeFetchStatus(status) {
+  const payload = { ...status, at: new Date().toISOString() }
   await mkdir(DATA_DIR, { recursive: true })
-  await writeFile(
-    FETCH_STATUS_PATH,
-    `${JSON.stringify({ ...status, at: new Date().toISOString() })}\n`,
-  )
+  await writeFile(FETCH_STATUS_PATH, `${JSON.stringify(payload)}\n`)
+  try {
+    setMetaJson(getDb(resolveSqlitePath()), 'fetchStatus', payload)
+  } catch {
+    // db may not exist yet on first boot
+  }
 }
 
 function parseArgs(argv) {
@@ -183,10 +188,6 @@ function streetKey(city, street) {
   return `${city}\n${street}`
 }
 
-function checkpointPath() {
-  return path.join(DATA_DIR, 'checkpoint-dtek-dnem.json')
-}
-
 function resultPath() {
   return path.join(DATA_DIR, 'dtek-dnem.json')
 }
@@ -202,7 +203,7 @@ function emptyState() {
     },
     stats: { requests: 0, streetQueries: 0, errors: 0 },
     legend: {},
-    schedule: {}, // date -> group -> { hours, slots }
+    schedule: { today: null, updatedAt: null, days: {} },
     streetsByCity: {},
     housesByStreet: {}, // "city\nstreet" -> house records
     doneStreets: [],
@@ -210,18 +211,21 @@ function emptyState() {
 }
 
 async function loadCheckpoint() {
-  try {
-    return JSON.parse(await readFile(checkpointPath(), 'utf8'))
-  } catch {
+  const db = getDb(resolveSqlitePath())
+  const state = loadStateFromDb(db)
+  if (
+    !Object.keys(state.housesByStreet || {}).length &&
+    !Object.keys(state.streetsByCity || {}).length &&
+    !Object.keys(state.schedule?.days || {}).length
+  ) {
     return null
   }
+  return state
 }
 
 async function saveCheckpoint(state) {
   await mkdir(DATA_DIR, { recursive: true })
-  const tmp = checkpointPath() + '.tmp'
-  await writeFile(tmp, JSON.stringify(state))
-  await writeFile(checkpointPath(), await readFile(tmp))
+  saveStateToDb(state, getDb(resolveSqlitePath()))
 }
 
 function applyReset(state, reset) {

@@ -1,0 +1,33 @@
+@import "tailwindcss";
+@import "maplibre-gl/dist/maplibre-gl.css";
+
+@theme {
+  --color-ink: #1c1917;
+  --color-muted: #57534e;
+  --color-line: #e7e5e4;
+  --color-panel: #fffcf7;
+  --color-yes: #16a34a;
+  --color-no: #1c1917;
+  --color-maybe: #c2410c;
+  --color-dock: rgba(255, 252, 247, 0.94);
+  --color-page: #f5f5f4;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  color: var(--color-ink);
+  background: var(--color-page);
+}
+
+.maplibregl-popup-content {
+  @apply max-h-[min(70vh,28rem)] overflow-y-auto rounded-xl p-3 text-sm shadow-lg;
+}
+
+.maplibregl-popup-close-button {
+  @apply px-2 text-lg leading-none text-muted;
+}
