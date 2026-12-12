@@ -19,7 +19,15 @@ type Status = {
   jobProgress?: string | null
   meta?: { today?: string | null; updatedAt?: string | null }
   places?: { id: string; label: string }[]
-  jobs?: { id: number; kind: string; status: string; started_at: string; message?: string }[]
+  jobs?: {
+    id: number
+    kind: string
+    status: string
+    started_at: string
+    message?: string
+    has_group_drift?: boolean
+    group_drift_count?: number
+  }[]
   lock?: { locked?: boolean; retryAfterSec?: number }
 }
 
@@ -81,6 +89,32 @@ export default function AdminDashboard() {
       const data = await res.json()
       if (!res.ok) throw new Error(data.error || res.statusText)
       setMessage(data.message || 'OK')
+      await refresh()
+    } catch (error) {
+      setMessage((error as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function importDatabase(file: File | null) {
+    if (!file) return
+    if (
+      !window.confirm(
+        `Замінити поточну SQLite на «${file.name}»?\nПопередня база збережеться як *.bak. Активних задач бути не повинно.`,
+      )
+    ) {
+      return
+    }
+    setBusy(true)
+    setMessage('')
+    try {
+      const body = new FormData()
+      body.set('file', file)
+      const res = await fetch('/api/admin/backup', { method: 'POST', body })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || res.statusText)
+      setMessage(data.message || 'Імпорт OK')
       await refresh()
     } catch (error) {
       setMessage((error as Error).message)
@@ -242,8 +276,10 @@ export default function AdminDashboard() {
 
           <div className="space-y-3 rounded-lg border border-line bg-surface p-4">
             <div className="space-y-1">
-              <p className="m-0 text-sm font-semibold">Бекап</p>
-              <p className="m-0 text-xs text-muted">Завантажити файл SQLite</p>
+              <p className="m-0 text-sm font-semibold">База SQLite</p>
+              <p className="m-0 text-xs text-muted">
+                Експорт / імпорт (локалка ↔ прод). Імпорт робить *.bak, перевіряє таблиці й одразу запускає map:build.
+              </p>
             </div>
             <a
               href="/api/admin/backup"
@@ -251,6 +287,24 @@ export default function AdminDashboard() {
             >
               Завантажити базу
             </a>
+            <label
+              className={`block w-full cursor-pointer rounded-lg border border-line px-3 py-2 text-center text-sm font-semibold ${
+                busy || Boolean(activeKind) ? 'pointer-events-none opacity-50' : 'hover:bg-page'
+              }`}
+            >
+              Імпортувати базу…
+              <input
+                type="file"
+                accept=".db,application/octet-stream,.sqlite,.sqlite3"
+                className="hidden"
+                disabled={busy || Boolean(activeKind)}
+                onChange={(e) => {
+                  const file = e.target.files?.[0] || null
+                  e.target.value = ''
+                  void importDatabase(file)
+                }}
+              />
+            </label>
           </div>
         </div>
 
@@ -313,6 +367,17 @@ export default function AdminDashboard() {
               <span>
                 #{job.id} · {job.kind} · <strong>{job.status}</strong>
                 {job.message ? ` · ${job.message}` : ''}
+                {job.has_group_drift ? (
+                  <>
+                    {' · '}
+                    <a
+                      href={`/api/admin/jobs/${job.id}/group-drift`}
+                      className="font-semibold text-ink underline decoration-line underline-offset-2 hover:decoration-ink"
+                    >
+                      CSV drift{job.group_drift_count ? ` (${job.group_drift_count})` : ''}
+                    </a>
+                  </>
+                ) : null}
               </span>
               <span className="shrink-0 text-muted">{fmt(job.started_at)}</span>
             </li>

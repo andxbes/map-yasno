@@ -427,11 +427,70 @@ export function insertJobRun({ kind, status, places, message, logText }, db = ge
   return Number(info.lastInsertRowid)
 }
 
-export function finishJobRun(id, { status, message, logText }, db = getDb()) {
+export function finishJobRun(id, { status, message, logText, resultJson } = {}, db = getDb()) {
   db.prepare(
-    `UPDATE job_runs SET status = ?, finished_at = ?, message = ?, log_text = ?
+    `UPDATE job_runs SET status = ?, finished_at = ?, message = ?, log_text = ?, result_json = ?
      WHERE id = ?`,
-  ).run(status, new Date().toISOString(), message || null, logText || null, id)
+  ).run(
+    status,
+    new Date().toISOString(),
+    message || null,
+    logText || null,
+    resultJson != null ? (typeof resultJson === 'string' ? resultJson : JSON.stringify(resultJson)) : null,
+    id,
+  )
+}
+
+/**
+ * Replace the whole group_drift table with the latest houses-dump diff.
+ * Empty/null rows → table cleared (nothing to download).
+ */
+export function replaceGroupDrift(jobId, rows, db = getDb()) {
+  const clear = db.prepare('DELETE FROM group_drift')
+  const insert = db.prepare(
+    `INSERT INTO group_drift (city, street, house, groups_was, groups_now, job_id, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  )
+  const stamp = new Date().toISOString()
+  const tx = db.transaction((list) => {
+    clear.run()
+    for (const row of list || []) {
+      insert.run(
+        String(row.city || ''),
+        String(row.street || ''),
+        String(row.house || ''),
+        String(row.groupsWas || ''),
+        String(row.groupsNow || ''),
+        jobId,
+        stamp,
+      )
+    }
+  })
+  tx(Array.isArray(rows) ? rows : [])
+}
+
+export function listGroupDrift(db = getDb()) {
+  return db
+    .prepare(
+      `SELECT city, street, house, groups_was AS groupsWas, groups_now AS groupsNow, job_id, updated_at
+       FROM group_drift
+       ORDER BY city, street, house`,
+    )
+    .all()
+}
+
+export function groupDriftMeta(db = getDb()) {
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) AS count, MAX(job_id) AS job_id, MAX(updated_at) AS updated_at
+       FROM group_drift`,
+    )
+    .get()
+  return {
+    count: Number(row?.count || 0),
+    jobId: row?.job_id != null ? Number(row.job_id) : null,
+    updatedAt: row?.updated_at || null,
+  }
 }
 
 /** Live progress line while a job is still running. */
@@ -444,12 +503,29 @@ export function patchJobRun(id, { message } = {}, db = getDb()) {
 }
 
 export function listJobRuns(limit = 20, db = getDb()) {
+  const drift = groupDriftMeta(db)
   return db
     .prepare(
       `SELECT id, kind, status, places_json, started_at, finished_at, message
        FROM job_runs ORDER BY id DESC LIMIT ?`,
     )
     .all(limit)
+    .map((row) => ({
+      ...row,
+      has_group_drift: drift.jobId != null && Number(row.id) === drift.jobId,
+      group_drift_count: drift.jobId != null && Number(row.id) === drift.jobId ? drift.count : 0,
+    }))
+}
+
+export function getJobRun(id, db = getDb()) {
+  return (
+    db
+      .prepare(
+        `SELECT id, kind, status, places_json, started_at, finished_at, message, log_text, result_json
+         FROM job_runs WHERE id = ?`,
+      )
+      .get(id) || null
+  )
 }
 
 export function getOutageCache(key, db = getDb()) {

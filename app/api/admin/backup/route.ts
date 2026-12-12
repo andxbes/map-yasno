@@ -3,13 +3,20 @@ import path from 'node:path'
 import { Readable } from 'node:stream'
 import { NextResponse } from 'next/server'
 import { isAdminRequest } from '../../../../lib/admin-auth'
+import { importSqliteDatabase } from '../../../../lib/db/import-sqlite'
 import { loadProjectEnvSync } from '../../../../lib/env'
+import { getActiveJob, runMapBuild } from '../../../../lib/jobs'
 import { resolveSqlitePath } from '../../../../lib/paths'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 
+/** Large SQLite uploads (local → prod). */
+export const maxDuration = 120
+
 loadProjectEnvSync()
+
+const MAX_IMPORT_BYTES = 512 * 1024 * 1024
 
 export async function GET(request: Request) {
   if (!isAdminRequest(request)) {
@@ -30,4 +37,50 @@ export async function GET(request: Request) {
       'cache-control': 'no-store',
     },
   })
+}
+
+/** multipart field `file` — replace live SQLite (previous → *.bak). */
+export async function POST(request: Request) {
+  if (!isAdminRequest(request)) {
+    return NextResponse.json({ error: 'unauthorized' }, { status: 401 })
+  }
+  if (getActiveJob()) {
+    return NextResponse.json({ error: 'спочатку дочекайтесь завершення активної задачі' }, { status: 409 })
+  }
+  let form: FormData
+  try {
+    form = await request.formData()
+  } catch {
+    return NextResponse.json({ error: 'очікую multipart form-data з полем file' }, { status: 400 })
+  }
+  const entry = form.get('file')
+  if (!(entry instanceof File)) {
+    return NextResponse.json({ error: 'немає файлу (поле file)' }, { status: 400 })
+  }
+  if (entry.size <= 0) {
+    return NextResponse.json({ error: 'порожній файл' }, { status: 400 })
+  }
+  if (entry.size > MAX_IMPORT_BYTES) {
+    return NextResponse.json(
+      { error: `файл завеликий (макс ${Math.round(MAX_IMPORT_BYTES / 1024 / 1024)} МБ)` },
+      { status: 400 },
+    )
+  }
+  const bytes = Buffer.from(await entry.arrayBuffer())
+  try {
+    const result = importSqliteDatabase(resolveSqlitePath(), bytes)
+    // SQLite has groups/schedule; map.json / places/* must be rebuilt from it.
+    void runMapBuild({ places: [] }).catch(() => {})
+    return NextResponse.json({
+      ok: true,
+      message:
+        'Базу замінено (попередня → *.bak). Запущено автоматичний map:build — стежте в «Останні задачі».',
+      dbPath: path.basename(result.dbPath),
+      bak: result.bakPath ? path.basename(result.bakPath) : null,
+      mapBuild: true,
+    })
+  } catch (error) {
+    const status = Number((error as { status?: number })?.status) || 500
+    return NextResponse.json({ error: (error as Error).message || 'import failed' }, { status })
+  }
 }

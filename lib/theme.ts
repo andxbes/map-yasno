@@ -1,4 +1,5 @@
 export const THEME_KEY = 'map-yasno-theme'
+export const THEME_EVENT = 'map-yasno-theme'
 
 /** What the user picked. */
 export type ThemeMode = 'light' | 'dark' | 'auto'
@@ -12,6 +13,14 @@ export const THEME_MODE_LABEL: Record<ThemeMode, string> = {
   light: 'Світла',
   dark: 'Темна',
   auto: 'Авто',
+}
+
+/** OpenFreeMap basemap for the resolved UI theme. */
+export const MAP_STYLE_LIGHT = 'https://tiles.openfreemap.org/styles/positron'
+export const MAP_STYLE_DARK = 'https://tiles.openfreemap.org/styles/dark'
+
+export function mapStyleUrl(theme: ResolvedTheme = resolveTheme()): string {
+  return theme === 'dark' ? MAP_STYLE_DARK : MAP_STYLE_LIGHT
 }
 
 export function isThemeMode(value: unknown): value is ThemeMode {
@@ -47,8 +56,16 @@ export function applyResolvedTheme(theme: ResolvedTheme) {
 }
 
 export function applyThemeMode(mode: ThemeMode) {
-  applyResolvedTheme(resolveTheme(mode))
+  const resolved = resolveTheme(mode)
+  applyResolvedTheme(resolved)
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent(THEME_EVENT, { detail: { mode, resolved } satisfies ThemeChangeDetail }),
+    )
+  }
 }
+
+export type ThemeChangeDetail = { mode: ThemeMode; resolved: ResolvedTheme }
 
 export function persistThemeMode(mode: ThemeMode) {
   try {

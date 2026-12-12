@@ -22,6 +22,12 @@ import {
   statusAt,
   transitionMinutes,
 } from '../../lib/map/schedule'
+import {
+  THEME_EVENT,
+  mapStyleUrl,
+  resolveTheme,
+  type ThemeChangeDetail,
+} from '../../lib/theme'
 
 type MapLibreMap = maplibre.Map
 type MapLibrePopup = maplibre.Popup
@@ -409,15 +415,138 @@ export default function MapApp() {
     // Next/webpack often breaks the default worker resolve path.
     maplibre.setWorkerUrl('/maplibre-gl-worker.mjs')
     const place = placeById.get(activePlaceId) || places[0]
+    let basemapUrl = mapStyleUrl(resolveTheme())
     const map = new maplibre.Map({
       container: mapNode.current,
-      style: 'https://tiles.openfreemap.org/styles/positron',
+      style: basemapUrl,
       center: place?.center || [34.61, 48.52],
       zoom: place?.zoom || 12,
       attributionControl: true,
     })
     map.addControl(new maplibre.NavigationControl({ visualizePitch: true }), 'top-right')
     mapRef.current = map
+
+    const installOverlayLayers = () => {
+      for (const layer of map.getStyle().layers || []) {
+        if (layer['source-layer'] === 'building' || /building/i.test(layer.id)) {
+          map.setLayoutProperty(layer.id, 'visibility', 'none')
+        }
+      }
+      if (!map.getSource('streets')) {
+        map.addSource('streets', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } })
+      }
+      if (!map.getSource('buildings')) {
+        map.addSource('buildings', {
+          type: 'geojson',
+          data: { type: 'FeatureCollection', features: [] },
+        })
+      }
+      if (!map.getSource('outage-hl')) {
+        map.addSource('outage-hl', {
+          type: 'geojson',
+          data: { type: 'FeatureCollection', features: [] },
+        })
+      }
+      if (!map.getSource('outage-hl-labels')) {
+        map.addSource('outage-hl-labels', {
+          type: 'geojson',
+          data: { type: 'FeatureCollection', features: [] },
+        })
+      }
+      if (!map.getLayer('streets')) {
+        map.addLayer({
+          id: 'streets',
+          type: 'fill',
+          source: 'streets',
+          paint: {
+            'fill-color': '#a8a29e',
+            'fill-opacity': ['case', ['get', 'multi'], 0.18, 0.28],
+          },
+        })
+      }
+      if (!map.getLayer('streets-outline')) {
+        map.addLayer({
+          id: 'streets-outline',
+          type: 'line',
+          source: 'streets',
+          paint: { 'line-color': '#a8a29e', 'line-width': 1, 'line-opacity': 0.5 },
+        })
+      }
+      if (!map.getLayer('buildings')) {
+        map.addLayer({
+          id: 'buildings',
+          type: 'fill',
+          source: 'buildings',
+          paint: {
+            'fill-color': '#a8a29e',
+            'fill-opacity': ['case', ['get', 'multi'], 0.42, 0.55],
+          },
+        })
+      }
+      if (!map.getLayer('buildings-line')) {
+        map.addLayer({
+          id: 'buildings-line',
+          type: 'line',
+          source: 'buildings',
+          paint: { 'line-color': '#a8a29e', 'line-width': 1, 'line-opacity': 0.7 },
+        })
+      }
+      if (!map.getLayer('outage-hl-fill')) {
+        map.addLayer({
+          id: 'outage-hl-fill',
+          type: 'fill',
+          source: 'outage-hl',
+          paint: { 'fill-color': '#dc2626', 'fill-opacity': 0.45 },
+        })
+      }
+      if (!map.getLayer('outage-hl-line')) {
+        map.addLayer({
+          id: 'outage-hl-line',
+          type: 'line',
+          source: 'outage-hl',
+          paint: { 'line-color': '#7f1d1d', 'line-width': 3.2, 'line-opacity': 1 },
+        })
+      }
+      if (!map.getLayer('outage-hl-dot')) {
+        map.addLayer({
+          id: 'outage-hl-dot',
+          type: 'circle',
+          source: 'outage-hl-labels',
+          paint: {
+            'circle-radius': 7,
+            'circle-color': '#fecaca',
+            'circle-stroke-color': '#7f1d1d',
+            'circle-stroke-width': 2,
+          },
+        })
+      }
+      if (!map.getLayer('outage-hl-text')) {
+        map.addLayer({
+          id: 'outage-hl-text',
+          type: 'symbol',
+          source: 'outage-hl-labels',
+          layout: {
+            'text-field': ['get', 'house'],
+            'text-size': 12,
+            'text-font': ['Noto Sans Bold', 'Open Sans Bold', 'Arial Unicode MS Bold'],
+            'text-offset': [0, 1.15],
+            'text-anchor': 'top',
+            'text-allow-overlap': true,
+            'text-ignore-placement': true,
+          },
+          paint: {
+            'text-color': '#7f1d1d',
+            'text-halo-color': '#fff7ed',
+            'text-halo-width': 1.6,
+          },
+        })
+      }
+    }
+
+    const restoreOverlayData = () => {
+      publishVisible()
+      // filters/colors re-applied by the applyFilter effect when mapReady flips
+    }
 
     const clearOutageHighlight = () => {
       outageHouseIndexRef.current = new globalThis.Map()
@@ -668,90 +797,7 @@ export default function MapApp() {
     showFeaturePopupRef.current = showFeaturePopup
 
     map.on('load', () => {
-      for (const layer of map.getStyle().layers || []) {
-        if (layer['source-layer'] === 'building' || /building/i.test(layer.id)) {
-          map.setLayoutProperty(layer.id, 'visibility', 'none')
-        }
-      }
-      map.addSource('streets', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } })
-      map.addSource('buildings', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } })
-      map.addSource('outage-hl', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } })
-      map.addSource('outage-hl-labels', {
-        type: 'geojson',
-        data: { type: 'FeatureCollection', features: [] },
-      })
-      map.addLayer({
-        id: 'streets',
-        type: 'fill',
-        source: 'streets',
-        paint: {
-          'fill-color': '#a8a29e',
-          'fill-opacity': ['case', ['get', 'multi'], 0.18, 0.28],
-        },
-      })
-      map.addLayer({
-        id: 'streets-outline',
-        type: 'line',
-        source: 'streets',
-        paint: { 'line-color': '#a8a29e', 'line-width': 1, 'line-opacity': 0.5 },
-      })
-      map.addLayer({
-        id: 'buildings',
-        type: 'fill',
-        source: 'buildings',
-        paint: {
-          'fill-color': '#a8a29e',
-          'fill-opacity': ['case', ['get', 'multi'], 0.42, 0.55],
-        },
-      })
-      map.addLayer({
-        id: 'buildings-line',
-        type: 'line',
-        source: 'buildings',
-        paint: { 'line-color': '#a8a29e', 'line-width': 1, 'line-opacity': 0.7 },
-      })
-      map.addLayer({
-        id: 'outage-hl-fill',
-        type: 'fill',
-        source: 'outage-hl',
-        paint: { 'fill-color': '#dc2626', 'fill-opacity': 0.45 },
-      })
-      map.addLayer({
-        id: 'outage-hl-line',
-        type: 'line',
-        source: 'outage-hl',
-        paint: { 'line-color': '#7f1d1d', 'line-width': 3.2, 'line-opacity': 1 },
-      })
-      map.addLayer({
-        id: 'outage-hl-dot',
-        type: 'circle',
-        source: 'outage-hl-labels',
-        paint: {
-          'circle-radius': 7,
-          'circle-color': '#fecaca',
-          'circle-stroke-color': '#7f1d1d',
-          'circle-stroke-width': 2,
-        },
-      })
-      map.addLayer({
-        id: 'outage-hl-text',
-        type: 'symbol',
-        source: 'outage-hl-labels',
-        layout: {
-          'text-field': ['get', 'house'],
-          'text-size': 12,
-          'text-font': ['Noto Sans Bold', 'Open Sans Bold', 'Arial Unicode MS Bold'],
-          'text-offset': [0, 1.15],
-          'text-anchor': 'top',
-          'text-allow-overlap': true,
-          'text-ignore-placement': true,
-        },
-        paint: {
-          'text-color': '#7f1d1d',
-          'text-halo-color': '#fff7ed',
-          'text-halo-width': 1.6,
-        },
-      })
+      installOverlayLayers()
       setMapReady(true)
     })
 
@@ -782,7 +828,26 @@ export default function MapApp() {
     }
     document.addEventListener('click', onDocClick)
 
+    const onThemeChange = (event: Event) => {
+      const detail = (event as CustomEvent<ThemeChangeDetail>).detail
+      const nextUrl = mapStyleUrl(detail?.resolved || resolveTheme())
+      if (nextUrl === basemapUrl) return
+      basemapUrl = nextUrl
+      popupRef.current?.remove()
+      popupRef.current = null
+      clearOutageHighlight()
+      setMapReady(false)
+      map.once('style.load', () => {
+        installOverlayLayers()
+        restoreOverlayData()
+        setMapReady(true)
+      })
+      map.setStyle(nextUrl, { diff: false })
+    }
+    window.addEventListener(THEME_EVENT, onThemeChange)
+
     return () => {
+      window.removeEventListener(THEME_EVENT, onThemeChange)
       document.removeEventListener('click', onDocClick)
       showFeaturePopupRef.current = null
       clearOutageHighlight()

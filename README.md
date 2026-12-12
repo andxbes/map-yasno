@@ -77,17 +77,18 @@ SQLite створюється порожньою при першому стар�
 
 - Пароль: `ADMIN_PASSWORD`. Після **5** невдалих спроб з IP — блок **10 хвилин**.
 - Дашборд: авто-оновлення графіка; після **дампу груп** і після **зміни розкладу** завжди йде `map:build` (якщо графік `unchanged` — build пропускається). Кнопка «Побудувати карту» — ручний повний rebuild; redo / «Зберегти + дамп» не затирають інші НП у `map.json`.
+- **База SQLite**: «Завантажити базу» (`GET /api/admin/backup`) і «Імпортувати базу» (`POST` multipart `file`) — для переносу локалка ↔ прод. Імпорт перевіряє magic + таблиці (`meta`/`houses`/`places`/…), кладе попередню в `*.bak`, не працює під час активної задачі, потім **автоматично** стартує `map:build` (бо `map.json` не в SQLite).
 - `/admin/cookies` — статус / ручна вставка / `dump:cookies`. Куки в SQLite (`meta.dtekCookie`); при старті можуть бути порожні. Legacy `DTEK_COOKIE` з `.env.local` один раз мігрує в БД.
 - `/admin/places` — список, enable/disable, майстер додавання. Пошук ДТЕК читає SQLite; якщо довідник порожній — один live `getStreets` (потрібні куки) і кешує міста в БД. Ручний ввід назви теж є.
 
-Авто-poll розкладу (як раніше): увімкнений при старті Next-сервера, інтервал `SCHEDULE_INTERVAL_MS` (default 1h), вимкнути `SCHEDULE_CRON=0`. Годинник в адмінці: `APP_TZ` (IANA, default `Europe/Kyiv`; на боксі в UTC постав `APP_TZ=UTC`). Слоти на карті лишаються за київським часом.
+Авто-poll розкладу: старт з root layout, інтервал `SCHEDULE_INTERVAL_MS` (default 1h), вимкнути `SCHEDULE_CRON=0`. Singleton на `globalThis` + skip за `scheduler.last_run_at` у SQLite (інакше `next dev`/HMR знову й знову робить `boot` і спамить `schedule` кожні секунди). Годинник в адмінці: `APP_TZ` (IANA, default `Europe/Kyiv`; на боксі в UTC постав `APP_TZ=UTC`). Слоти на карті лишаються за київським часом.
 
 ---
 
 ## UI карти
 
 - React + MapLibre; селект НП, «Де є світло», горизонт часу (Київ), групи, пошук адреси, mobile dock. Карта/`html,body` на `100dvh` без розтягування сторінки — список груп скролиться в сайдбарі.
-- Тема: **Світла / Темна / Авто** (сайдбар карти й адмінка); `localStorage` ключ `map-yasno-theme` (`light`|`dark`|`auto`). Авто = `prefers-color-scheme`.
+- Тема: **Світла / Темна / Авто** (сайдбар карти й адмінка); `localStorage` ключ `map-yasno-theme` (`light`|`dark`|`auto`). Авто = `prefers-color-scheme`. Підложка карти: OpenFreeMap Positron ↔ Dark.
 - Favicon: лампочка на прозорому фоні — `app/icon.svg` / `app/icon.png` / `public/favicon.ico`.
 - Якщо в даних є день після `today` — перемикач **Сьогодні / Завтра**.
 - Клік по будинку/вулиці → попап (графік групи) + live `/api/street-outages`: чіпи аварійних/уточнень на вулиці, підсвітка цих будинків на карті (клік по чіпу → flyTo).
@@ -137,7 +138,7 @@ SQLite створюється порожньою при першому стар�
 
 Сайт: [dtek-dnem.com.ua/ua/shutdowns](https://www.dtek-dnem.com.ua/ua/shutdowns). Прапорці `dump-dtek`: `--place=`, `--redo`, `--phase=`, `--delayMs`, `--maxStreets`, `--reset=houses|all`, `--city=` (ad-hoc).
 
-Група з `sub_type_reason`. Multi-групи на карті — окремі фічі. Drift → `data/group-drift-*.csv`.
+Група з `sub_type_reason`. Multi-групи на карті — окремі фічі. Group-drift: таблиця SQLite `group_drift` (лише різниця **останнього** успішного `houses`-дампу; наступний прогін робить `DELETE`+`INSERT`). У адмінці на цій тасці — **CSV drift** → `/api/admin/jobs/{id}/group-drift` (CSV збирається з таблиці, без файлу на диску).
 
 ---
 

@@ -352,12 +352,6 @@ function groupsLabel(row) {
   return row?.groups?.length ? row.groups.join('|') : ''
 }
 
-function csvEscape(value) {
-  const text = String(value ?? '')
-  if (/[",\n\r]/.test(text)) return `"${text.replace(/"/g, '""')}"`
-  return text
-}
-
 /**
  * Compare previous SQLite rows with a fresh getHomeNum answer.
  * Reordering the same multi-group set is ignored.
@@ -380,21 +374,6 @@ function collectGroupDrift(city, street, previous, next) {
     })
   }
   return rows
-}
-
-async function writeGroupDriftCsv(rows) {
-  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')
-  const outPath = path.join(DATA_DIR, `group-drift-${stamp}.csv`)
-  const lines = [
-    'city,street,house,groups_was,groups_now',
-    ...rows.map((row) =>
-      [row.city, row.street, row.house, row.groupsWas, row.groupsNow]
-        .map(csvEscape)
-        .join(','),
-    ),
-  ]
-  await writeFile(outPath, `${lines.join('\n')}\n`, 'utf8')
-  return outPath
 }
 
 function summarizeGroupDrift(rows) {
@@ -947,9 +926,8 @@ async function dumpHouses(state, session, cities, opts) {
     return
   }
   const summary = summarizeGroupDrift(driftRows)
-  const csvPath = await writeGroupDriftCsv(driftRows)
   console.log(
-    `group-drift: ${driftRows.length} house(s) on ${summary.streetCount} street(s) → ${path.relative(ROOT, csvPath)}`,
+    `group-drift: ${driftRows.length} house(s) on ${summary.streetCount} street(s) (download from admin job list)`,
   )
   for (const [key, count] of summary.streets.slice(0, 40)) {
     const [city, street] = key.split('\n')
@@ -958,6 +936,8 @@ async function dumpHouses(state, session, cities, opts) {
   if (summary.streets.length > 40) {
     console.log(`  … +${summary.streets.length - 40} more streets`)
   }
+  // Parent job runner stores this in job_runs.result_json → CSV download, no disk file.
+  console.log(`GROUP_DRIFT_JSON ${JSON.stringify(driftRows)}`)
 }
 
 function countHouses(state) {

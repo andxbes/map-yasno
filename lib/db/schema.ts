@@ -67,7 +67,20 @@ CREATE TABLE IF NOT EXISTS job_runs (
   started_at TEXT NOT NULL,
   finished_at TEXT,
   message TEXT,
-  log_text TEXT
+  log_text TEXT,
+  result_json TEXT
+);
+
+-- Latest houses-dump group changes only (replaced on each successful houses job).
+CREATE TABLE IF NOT EXISTS group_drift (
+  city TEXT NOT NULL,
+  street TEXT NOT NULL,
+  house TEXT NOT NULL,
+  groups_was TEXT NOT NULL DEFAULT '',
+  groups_now TEXT NOT NULL DEFAULT '',
+  job_id INTEGER,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (city, street, house)
 );
 
 CREATE TABLE IF NOT EXISTS scheduler (
@@ -99,4 +112,9 @@ CREATE TABLE IF NOT EXISTS places (
 
 export function applySchema(db) {
   db.exec(SCHEMA_SQL)
+  // Existing DBs created before result_json.
+  const cols = db.prepare('PRAGMA table_info(job_runs)').all().map((row) => row.name)
+  if (!cols.includes('result_json')) {
+    db.exec('ALTER TABLE job_runs ADD COLUMN result_json TEXT')
+  }
 }

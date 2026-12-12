@@ -14,9 +14,11 @@ import {
   getScheduler,
   insertJobRun,
   patchJobRun,
+  replaceGroupDrift,
   updateScheduler,
 } from './db/index'
 import { loadProjectEnvSync } from './env'
+import { extractGroupDriftFromLog } from './group-drift'
 import { ROOT, resolveSqlitePath } from './paths'
 
 loadProjectEnvSync()
@@ -158,8 +160,11 @@ export async function runHousesRebuild({ places = [], build = true } = {}) {
         const built = await runNodeScript('scripts/build-map.js', [], { onProgress })
         log += built.log + '\n'
       }
-      finishJobRun(jobId, { status: 'ok', message: 'done', logText: log }, db)
-      return { ok: true, log }
+      const { rows: drift, log: cleaned } = extractGroupDriftFromLog(log)
+      const message = drift?.length ? `done · drift ${drift.length}` : 'done'
+      finishJobRun(jobId, { status: 'ok', message, logText: cleaned }, db)
+      replaceGroupDrift(jobId, drift?.length ? drift : [], db)
+      return { ok: true, log: cleaned, drift }
     } catch (error) {
       finishJobRun(
         jobId,
@@ -275,8 +280,11 @@ export async function runPlaceDump(placeId) {
       // Full map rebuild so other settlements stay in map.json (merge also supports --place=).
       const build = await runNodeScript('scripts/build-map.js', [], { onProgress })
       log += build.log + '\n'
-      finishJobRun(jobId, { status: 'ok', message: 'done', logText: log }, db)
-      return { ok: true, log }
+      const { rows: drift, log: cleaned } = extractGroupDriftFromLog(log)
+      const message = drift?.length ? `done · drift ${drift.length}` : 'done'
+      finishJobRun(jobId, { status: 'ok', message, logText: cleaned }, db)
+      replaceGroupDrift(jobId, drift?.length ? drift : [], db)
+      return { ok: true, log: cleaned, drift }
     } catch (error) {
       finishJobRun(
         jobId,
@@ -292,48 +300,98 @@ export async function runPlaceDump(placeId) {
   return promise
 }
 
-let cronTimer = null
-let cronStarted = false
+const CRON_GLOBAL = '__mapYasnoScheduleCron'
+
+function cronState() {
+  const g = globalThis
+  if (!g[CRON_GLOBAL]) g[CRON_GLOBAL] = { started: false, timer: null }
+  return g[CRON_GLOBAL]
+}
+
+function parseScheduleIntervalMs() {
+  const raw = Number(process.env.SCHEDULE_INTERVAL_MS || 3_600_000)
+  if (!Number.isFinite(raw) || raw <= 0) return 3_600_000
+  return Math.max(60_000, Math.floor(raw))
+}
+
+function msSinceLastScheduleRun(db = getDb(resolveSqlitePath())) {
+  const last = getScheduler(db).last_run_at
+  const ts = last ? Date.parse(last) : NaN
+  if (!Number.isFinite(ts)) return Number.POSITIVE_INFINITY
+  return Date.now() - ts
+}
 
 export function startScheduleCron() {
-  if (cronStarted) return
+  const state = cronState()
   if (process.env.SCHEDULE_CRON === '0') {
+    if (state.timer) clearTimeout(state.timer)
+    state.timer = null
+    state.started = false
     updateScheduler({ enabled: 0, next_run_at: null, last_message: 'disabled by SCHEDULE_CRON=0' })
     return
   }
-  cronStarted = true
-  const intervalMs = Math.max(60_000, Number(process.env.SCHEDULE_INTERVAL_MS || 3_600_000))
+  // Survive Next/Turbopack re-evaluating this module (layout side-effect otherwise boots forever).
+  if (state.started) return
+  state.started = true
+
+  const intervalMs = parseScheduleIntervalMs()
   updateScheduler({ enabled: 1, interval_ms: intervalMs })
 
-  const tick = async (reason) => {
+  const scheduleNext = (delayMs) => {
+    if (state.timer) clearTimeout(state.timer)
+    const delay = Math.max(1_000, Math.floor(delayMs))
+    state.timer = setTimeout(() => {
+      void tick()
+    }, delay)
+    if (typeof state.timer.unref === 'function') state.timer.unref()
+  }
+
+  const tick = async () => {
+    const db = getDb(resolveSqlitePath())
+    const elapsed = msSinceLastScheduleRun(db)
+    if (elapsed < intervalMs - 2_000) {
+      const wait = intervalMs - elapsed
+      updateScheduler({
+        next_run_at: new Date(Date.now() + wait).toISOString(),
+        last_message: getScheduler(db).last_message || 'waiting',
+      })
+      scheduleNext(wait)
+      return
+    }
+
     const next = new Date(Date.now() + intervalMs).toISOString()
     updateScheduler({ next_run_at: next })
     try {
-      const result = await runScheduleRefresh({ reason })
+      const result = await runScheduleRefresh({ reason: 'hourly' })
       updateScheduler({
         last_run_at: new Date().toISOString(),
         last_status: 'ok',
         last_message: result.changed ? 'schedule changed' : 'unchanged',
         next_run_at: next,
       })
+      scheduleNext(intervalMs)
     } catch (error) {
+      const busy = Number(error?.status) === 409
       updateScheduler({
-        last_run_at: new Date().toISOString(),
-        last_status: 'error',
+        last_run_at: busy ? getScheduler(db).last_run_at : new Date().toISOString(),
+        last_status: busy ? getScheduler(db).last_status || 'ok' : 'error',
         last_message: error.message,
-        next_run_at: next,
+        next_run_at: busy
+          ? new Date(Date.now() + 30_000).toISOString()
+          : next,
       })
+      scheduleNext(busy ? 30_000 : intervalMs)
     }
   }
 
-  void tick('boot')
-  const arm = () => {
-    cronTimer = setTimeout(() => {
-      void tick('hourly').finally(arm)
-    }, intervalMs)
-    if (typeof cronTimer.unref === 'function') cronTimer.unref()
+  const elapsed = msSinceLastScheduleRun()
+  if (elapsed >= intervalMs) {
+    void tick()
+  } else {
+    const wait = intervalMs - elapsed
+    updateScheduler({ next_run_at: new Date(Date.now() + wait).toISOString() })
+    scheduleNext(wait)
   }
-  arm()
 }
 
 export function schedulerStatus() {
