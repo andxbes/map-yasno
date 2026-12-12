@@ -28,7 +28,7 @@ export async function GET(request: Request) {
 
   if (forceLive || (!cities.length && countDtekCities(db) === 0)) {
     try {
-      const { fetchDtekStreetBook } = await import('../../../../../scripts/dump-dtek.js')
+      const { fetchDtekStreetBook } = await import('@/scripts/dump-dtek.js')
       const streets = await fetchDtekStreetBook()
       replaceStreetsByCity(streets, db)
       cities = searchDtekCities(q, 50, db)

@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import { pickDtekCitiesForLabel } from '@/lib/ua-search'
 
 type Place = {
   id: string
@@ -10,6 +11,14 @@ type Place = {
   zoom: number
   dtekCities: string[]
   osm: { areaId?: number; bbox?: number[]; file: string }
+}
+
+async function readJson(res: Response) {
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    throw new Error(data.error || `HTTP ${res.status}`)
+  }
+  return data
 }
 
 export default function AdminPlaces() {
@@ -51,33 +60,69 @@ export default function AdminPlaces() {
     void refresh()
   }, [])
 
+  async function searchDtek(q: string) {
+    const res = await fetch(`/api/admin/places/search-dtek?q=${encodeURIComponent(q)}`, {
+      cache: 'no-store',
+    })
+    const data = await readJson(res)
+    return {
+      cities: Array.isArray(data.cities) ? (data.cities as string[]) : [],
+      source: data.source as string | undefined,
+      error: data.error as string | undefined,
+    }
+  }
+
   async function search() {
     setMessage('')
     setSearching(true)
     try {
-      const [dtek, osm] = await Promise.all([
-        fetch(`/api/admin/places/search-dtek?q=${encodeURIComponent(query)}`).then((r) => r.json()),
-        fetch(`/api/admin/places/nominatim?q=${encodeURIComponent(query)}`).then((r) => r.json()),
+      const [dtek, osmRes] = await Promise.all([
+        searchDtek(query),
+        fetch(`/api/admin/places/nominatim?q=${encodeURIComponent(query)}`, {
+          cache: 'no-store',
+        }).then(readJson),
       ])
-      setDtekHits(dtek.cities || [])
-      setOsmHits(osm.results || [])
+      const cities = dtek.cities
+      setDtekHits(cities)
+      setOsmHits(osmRes.results || [])
+      const auto = pickDtekCitiesForLabel(cities, query)
+      if (auto.length) {
+        setSelectedDtek((prev) => [...new Set([...prev, ...auto])])
+      }
       if (dtek.source === 'dtek') {
-        setMessage(`Довідник ДТЕК підтягнуто з сайту (${(dtek.cities || []).length} збіг(ів) за запитом)`)
+        setMessage(`Довідник ДТЕК підтягнуто з сайту (${cities.length} збіг(ів) за запитом)`)
       } else if (dtek.source === 'error') {
         setMessage(`ДТЕК live: ${dtek.error || 'помилка'} — введіть назву вручну або перевірте куки`)
+      } else if (!cities.length) {
+        setMessage('У довіднику ДТЕК немає збігів — введіть точну назву вручну (напр. с. Єлизаветівка)')
       }
+    } catch (error) {
+      setMessage((error as Error).message)
+      setDtekHits([])
     } finally {
       setSearching(false)
     }
   }
 
-  function pickOsm(row: Record<string, unknown>) {
+  async function pickOsm(row: Record<string, unknown>) {
+    const label = String(row.label)
+    let dtekCities = resolveDtekCities()
+    if (!dtekCities.length) {
+      try {
+        const { cities } = await searchDtek(label)
+        setDtekHits(cities)
+        dtekCities = pickDtekCitiesForLabel(cities, label)
+        if (dtekCities.length) setSelectedDtek(dtekCities)
+      } catch {
+        // keep empty — save will ask to add a name
+      }
+    }
     setDraft({
       id: String(row.id),
-      label: String(row.label),
+      label,
       center: row.center as [number, number],
       zoom: Number(row.zoom) || 13,
-      dtekCities: selectedDtek,
+      dtekCities,
       enabled: true,
       osm: row.osm as Place['osm'],
     })
@@ -141,10 +186,10 @@ export default function AdminPlaces() {
       <div>
         <h2 className="m-0 text-lg font-semibold">Населені пункти</h2>
         <p className="mt-1 text-sm text-muted">
-          Майстер: Nominatim (areaId/bbox) + точна назва ДТЕК як на сайті (напр.{' '}
-          <code>м. Кам&apos;янське</code>). Пошук ДТЕК дивиться в SQLite — на порожній БД
-          довідник ще порожній, тож перші НП вводьте вручну. Апострофи <code>&apos;</code>/
-          <code>’</code> і пари <code>смт</code>/<code>с-ще</code> часто обидва потрібні.
+          Майстер: Nominatim (areaId/bbox, bias біля Кам&apos;янського) + точна назва ДТЕК як
+          на сайті (напр. <code>м. Кам&apos;янське</code>). Якщо одноіменних багато — додайте
+          район/область у запит (напр. <code>Українка Дніпропетровська</code>). Апострофи й
+          пари <code>смт</code>/<code>с-ще</code> часто обидва потрібні.
         </p>
       </div>
 
@@ -213,15 +258,15 @@ export default function AdminPlaces() {
               {!dtekHits.length && !selectedDtek.length && (
                 <p className="m-0 text-muted">
                   {searching
-                    ? 'Тягнемо довідник ДТЕК (getStreets)…'
-                    : 'Немає збігів — натисніть «Шукати» (на порожній БД підтягне з ДТЕК за куками) або введіть назву вручну.'}
+                    ? 'Шукаємо в довіднику ДТЕК…'
+                    : 'Немає збігів у списку — натисніть «Шукати» або впишіть точну назву з ДТЕК (с. / смт / с-ще) і «Додати назву».'}
                 </p>
               )}
             </div>
           </div>
           <div>
             <p className="mb-2 text-sm font-medium">OSM / Nominatim</p>
-            <ul className="max-h-48 space-y-1 overflow-auto rounded-lg border border-line bg-surface p-2 text-sm">
+            <ul className="max-h-72 space-y-1 overflow-auto rounded-lg border border-line bg-surface p-2 text-sm">
               {osmHits.map((row) => (
                 <li key={String(row.displayName)}>
                   <button
@@ -250,7 +295,11 @@ export default function AdminPlaces() {
                 ? `areaId ${draft.osm.areaId}`
                 : `bbox ${JSON.stringify(draft.osm?.bbox)}`}
             </p>
-            <p className="m-0">ДТЕК: {resolveDtekCities().join(', ') || '—'}</p>
+            <p className="m-0">
+              ДТЕК:{' '}
+              {(resolveDtekCities().length ? resolveDtekCities() : draft.dtekCities || []).join(', ') ||
+                '—'}
+            </p>
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"

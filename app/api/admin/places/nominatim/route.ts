@@ -8,6 +8,23 @@ export const dynamic = 'force-dynamic'
 
 loadProjectEnvSync()
 
+/** Soft bias toward the Kamianske / Kamianskyi raion cluster (not hard-bounded). */
+const VIEWBOX = '33.8,49.3,35.6,47.9'
+
+function placeIdFromRow(label: string, row: Record<string, unknown>) {
+  const address = (row.address || {}) as Record<string, string>
+  const regionHint =
+    address.municipality ||
+    address.county ||
+    address.state_district ||
+    address.state ||
+    ''
+  const base = slugifyPlaceId(label)
+  const region = slugifyPlaceId(regionHint).replace(/-(hromada|raion|oblast|gromada)$/i, '')
+  if (!region || region === base) return base
+  return `${base}-${region}`.slice(0, 48)
+}
+
 export async function GET(request: Request) {
   if (!isAdminRequest(request)) {
     return NextResponse.json({ error: 'unauthorized' }, { status: 401 })
@@ -21,7 +38,9 @@ export async function GET(request: Request) {
   url.searchParams.set('format', 'json')
   url.searchParams.set('addressdetails', '1')
   url.searchParams.set('countrycodes', 'ua')
-  url.searchParams.set('limit', '8')
+  url.searchParams.set('limit', '20')
+  url.searchParams.set('viewbox', VIEWBOX)
+  url.searchParams.set('bounded', '0')
   const res = await fetch(url, {
     headers: {
       'user-agent': 'map-yasno-admin/1.0 (local settlement wizard)',
@@ -54,17 +73,18 @@ export async function GET(request: Request) {
       row.address?.municipality ||
       row.display_name?.split(',')[0] ||
       q
+    const id = placeIdFromRow(label, row)
     return {
       displayName: row.display_name,
       label,
-      id: slugifyPlaceId(label),
+      id,
       center: [lon, lat],
       zoom: isRelation ? 12 : 14,
       osm: areaId
-        ? { areaId, file: `data/osm-${slugifyPlaceId(label)}.json` }
+        ? { areaId, file: `data/osm-${id}.json` }
         : {
             bbox,
-            file: `data/osm-${slugifyPlaceId(label)}.json`,
+            file: `data/osm-${id}.json`,
           },
       osmType: row.osm_type,
       osmId: row.osm_id,

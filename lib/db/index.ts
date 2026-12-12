@@ -5,6 +5,7 @@ import { existsSync, mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { readEnvLocalKey } from '@/lib/env'
 import { resolveSqlitePath } from '@/lib/paths'
+import { dtekCityMatchesQuery } from '@/lib/ua-search'
 import { applySchema } from './schema'
 
 /** @type {import('better-sqlite3').Database | null} */
@@ -337,20 +338,13 @@ export function getScheduleBundle(db = getDb()) {
 }
 
 export function searchDtekCities(query, limit = 40, db = getDb()) {
-  const needle = String(query || '')
-    .toLowerCase()
-    .replace(/['’ʼ`]/g, "'")
-    .trim()
+  const needle = String(query || '').trim()
   const cities = db
     .prepare('SELECT DISTINCT city FROM streets_by_city ORDER BY city')
     .all()
     .map((row) => row.city)
   if (!needle) return cities.slice(0, limit)
-  const norm = (value) =>
-    String(value)
-      .toLowerCase()
-      .replace(/['’ʼ`]/g, "'")
-  return cities.filter((city) => norm(city).includes(needle)).slice(0, limit)
+  return cities.filter((city) => dtekCityMatchesQuery(city, query)).slice(0, limit)
 }
 
 export function countDtekCities(db = getDb()) {
