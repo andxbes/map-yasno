@@ -1,5 +1,8 @@
 import type { Metadata } from 'next'
+import { ensureScheduler } from '@/lib/ensure-scheduler'
 import './globals.css'
+
+ensureScheduler()
 
 export const metadata: Metadata = {
   title: 'Групи ДТЕК',

@@ -1,2 +1,0 @@
-# Optional fallback. Prefer DTEK_COOKIE=… in config/serve.env instead.
-# Same content: Cookie header from DevTools (one line or name=value lines).

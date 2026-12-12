@@ -2,19 +2,20 @@
 /**
  * Dump DTEK Dnipro grids (dtek-dnem) address → group, plus today's outage schedule.
  *
- * Settlements to collect come from config/places.json (via scripts/places.mjs).
+ * Settlements to collect come from SQLite places (via scripts/places.js).
  *
  * Usage:
  *   npm run dump:dtek                         # only places not fully loaded yet
  *   npm run dump:dtek -- --place=auly         # one place (still skips done streets)
  *   npm run dump:dtek -- --place=auly --redo  # re-walk that place
  *   npm run dump:dtek -- --redo               # re-walk every enabled place
- *   npm run dump:status                       # coverage from checkpoint
- *   npm run dump:houses                           # --phase=houses --redo (refresh groups)
+ *   npm run dump:status                       # coverage from SQLite
+ *   npm run dump:houses                       # --phase=houses --redo (refresh groups)
  *   npm run dump:dtek -- --phase=schedule
- *   npm run dump:dtek -- --city="м. Кам’янське"   # ad-hoc substring (no config)
+ *   npm run dump:dtek -- --phase=export       # optional data/dtek-dnem.json dump
+ *   npm run dump:dtek -- --city="м. Кам’янське"   # ad-hoc substring (no places table)
  *
- * Default: only pending streets for incomplete places in the config.
+ * Default: only pending streets for incomplete places in SQLite.
  * Address → group comes from getHomeNum (sub_type_reason) and stays until
  * --redo / dump:houses / --reset=houses. phase=schedule only refreshes slots.
  *
@@ -25,7 +26,6 @@
  *   DTEK_COOKIE=... in .env.local (preferred) or config/dtek.cookies
  *
  * Source of truth: SQLite (SQLITE_PATH, default data/map-yasno.db)
- * Optional JSON export: data/dtek-dnem.json (compat)
  */
 
 import { randomBytes } from 'node:crypto'
@@ -35,20 +35,20 @@ import { fileURLToPath } from 'node:url'
 import { getDb, loadStateFromDb, saveStateToDb, setMetaJson } from '../lib/db/index.ts'
 import { loadProjectEnvSync } from '../lib/env.ts'
 import { resolveSqlitePath } from '../lib/paths.ts'
-import { dtekHttpsRequest } from './dtek-http.mjs'
+import { dtekHttpsRequest } from './dtek-http.js'
 import {
   classifyDtekBlock,
   dtekBlockedError,
   looksLikeWafBody,
-} from './dtek-waf.mjs'
+} from './dtek-waf.js'
 import {
   coverageForPlaces,
   dtekCitiesForPlaces,
-  ENABLED_PLACES,
   formatCoverageLine,
+  getEnabledPlaces,
   PLACES_CONFIG_PATH,
   resolvePlaces,
-} from './places.mjs'
+} from './places.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(__dirname, '..')
@@ -61,7 +61,6 @@ const HTTP_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
 /** Forces getHomeNum to include full fact/preset payloads. */
 const FORCE_UPDATE_FACT = '01.01.2000 00:00'
-const FETCH_STATUS_PATH = path.join(DATA_DIR, 'schedule-fetch.json')
 const COOKIE_FILE = path.join(ROOT, 'config', 'dtek.cookies')
 
 function parseCookieHeader(raw) {
@@ -105,10 +104,8 @@ function factHasScheduleData(fact) {
   return Object.keys(data).length > 0
 }
 
-async function writeFetchStatus(status) {
+function writeFetchStatus(status) {
   const payload = { ...status, at: new Date().toISOString() }
-  await mkdir(DATA_DIR, { recursive: true })
-  await writeFile(FETCH_STATUS_PATH, `${JSON.stringify(payload)}\n`)
   try {
     setMetaJson(getDb(resolveSqlitePath()), 'fetchStatus', payload)
   } catch {
@@ -258,7 +255,7 @@ function redoPlaces(state, places) {
 
 function printStatus(state, places) {
   console.log(`places config: ${PLACES_CONFIG_PATH}`)
-  console.log(`checkpoint streetsByCity=${Object.keys(state.streetsByCity || {}).length}`)
+  console.log(`sqlite streetsByCity=${Object.keys(state.streetsByCity || {}).length}`)
   const rows = coverageForPlaces(places, state)
   for (const row of rows) console.log(`  ${formatCoverageLine(row)}`)
   const pending = rows.filter((row) => !row.complete)
@@ -365,7 +362,7 @@ function csvEscape(value) {
 }
 
 /**
- * Compare previous checkpoint rows with a fresh getHomeNum answer.
+ * Compare previous SQLite rows with a fresh getHomeNum answer.
  * Reordering the same multi-group set is ignored.
  */
 function collectGroupDrift(city, street, previous, next) {
@@ -645,7 +642,7 @@ class HttpSession {
     )
     const preferred = []
     const seen = new Set()
-    for (const place of ENABLED_PLACES) {
+    for (const place of getEnabledPlaces()) {
       for (const name of place.dtekCities || []) {
         if (!streets[name]?.length || seen.has(name)) continue
         seen.add(name)
@@ -1041,7 +1038,7 @@ async function main() {
     : []
 
   if (wantsStatus) {
-    printStatus(state, selectedPlaces.length ? selectedPlaces : ENABLED_PLACES)
+    printStatus(state, selectedPlaces.length ? selectedPlaces : getEnabledPlaces())
     return
   }
 
@@ -1071,11 +1068,11 @@ async function main() {
           reason: error.message,
         }
         if (wantsHouses || !hasCachedSchedule(state) || !Object.keys(state.streetsByCity || {}).length) {
-          await writeFetchStatus(fetchStatus)
+          writeFetchStatus(fetchStatus)
           throw error
         }
         console.warn(
-          `http: live session failed (${error.message}); keeping checkpoint schedule ${state.schedule.updatedAt}`,
+          `http: live session failed (${error.message}); keeping sqlite schedule ${state.schedule.updatedAt}`,
         )
         opened = null
       }
@@ -1091,11 +1088,11 @@ async function main() {
             reason: 'fact without slots',
           }
           if (!hasCachedSchedule(state)) {
-            await writeFetchStatus(fetchStatus)
-            throw new Error('http: live fact has no slots and checkpoint has none')
+            writeFetchStatus(fetchStatus)
+            throw new Error('http: live fact has no slots and sqlite has none')
           }
           console.warn(
-            `http: fact without slots; keeping checkpoint schedule ${state.schedule.updatedAt}`,
+            `http: fact without slots; keeping sqlite schedule ${state.schedule.updatedAt}`,
           )
         } else if (!opened.assigned.fact) {
           fetchStatus = {
@@ -1104,16 +1101,16 @@ async function main() {
             reason: 'no live fact',
           }
           if (!hasCachedSchedule(state)) {
-            await writeFetchStatus(fetchStatus)
-            throw new Error('http: no live schedule and checkpoint has none')
+            writeFetchStatus(fetchStatus)
+            throw new Error('http: no live schedule and sqlite has none')
           }
           console.warn(
-            `http: no live fact from probe; keeping checkpoint schedule ${state.schedule.updatedAt}`,
+            `http: no live fact from probe; keeping sqlite schedule ${state.schedule.updatedAt}`,
           )
         }
         await saveCheckpoint(state)
       }
-      await writeFetchStatus(fetchStatus)
+      writeFetchStatus(fetchStatus)
       const cityCount = Object.keys(state.streetsByCity).length
       const streetCount = Object.values(state.streetsByCity).reduce(
         (n, list) => n + list.length,
@@ -1139,7 +1136,7 @@ async function main() {
             console.log('nothing to dump: all selected places are complete (use --redo to re-walk)')
           } else {
             console.log(
-              `dump places: ${placesForDump.map((place) => place.id).join(', ')} (from ${path.relative(ROOT, PLACES_CONFIG_PATH)})`,
+              `dump places: ${placesForDump.map((place) => place.id).join(', ')} (from ${PLACES_CONFIG_PATH})`,
             )
             const { matched, missing } = dtekCitiesForPlaces(state.streetsByCity, placesForDump)
             if (missing.length) {
@@ -1171,16 +1168,11 @@ async function main() {
       }
     }
 
-    if (
-      opts.phase === 'all' ||
-      opts.phase === 'export' ||
-      opts.phase === 'schedule' ||
-      opts.phase === 'houses'
-    ) {
+    if (opts.phase === 'export') {
       await exportResult(state)
     }
     if (usingConfig && wantsHouses) {
-      printStatus(state, selectedPlaces.length ? selectedPlaces : ENABLED_PLACES)
+      printStatus(state, selectedPlaces.length ? selectedPlaces : getEnabledPlaces())
     }
     console.log('stats', state.stats)
   } finally {

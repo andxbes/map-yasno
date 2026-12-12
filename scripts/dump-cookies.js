@@ -19,11 +19,10 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadProjectEnvSync, upsertEnvLocal } from '../lib/env.ts'
 import { ENV_LOCAL_PATH } from '../lib/paths.ts'
-import { dtekHttpsRequest } from './dtek-http.mjs'
-import { classifyDtekBlock, looksLikeGeoBlock, looksLikeWafBody } from './dtek-waf.mjs'
+import { dtekHttpsRequest } from './dtek-http.js'
+import { classifyDtekBlock, looksLikeGeoBlock, looksLikeWafBody } from './dtek-waf.js'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const SERVE_ENV_PATH = ENV_LOCAL_PATH
 const PAGE = 'https://www.dtek-dnem.com.ua/ua/shutdowns'
 const AJAX = 'https://www.dtek-dnem.com.ua/ua/ajax'
 const COOKIE_URL = 'https://www.dtek-dnem.com.ua'
@@ -82,9 +81,6 @@ function resolveChromeBinary() {
   return 'google-chrome-stable'
 }
 
-function upsertServeEnv(key, value) {
-  upsertEnvLocal(key, value)
-}
 
 /** @param {Map<string, string>} jar */
 function absorbSetCookies(jar, setCookies, { status = 0, body = '' } = {}) {
@@ -119,8 +115,8 @@ function listHasCsrf(cookies) {
 }
 
 function finishWrite(header, source, names) {
-  upsertServeEnv('DTEK_COOKIE', header)
-  console.log(`wrote DTEK_COOKIE → ${SERVE_ENV_PATH} (via ${source})`)
+  upsertEnvLocal('DTEK_COOKIE', header)
+  console.log(`wrote DTEK_COOKIE → ${ENV_LOCAL_PATH} (via ${source})`)
   console.log(`cookies: ${names}`)
   console.log('next: npm run dump:schedule')
 }
@@ -564,7 +560,7 @@ async function tryBrowserCookies() {
 }
 
 async function main() {
-  console.log(`will write → ${SERVE_ENV_PATH}`)
+  console.log(`will write → ${ENV_LOCAL_PATH}`)
 
   if (!FORCE_BROWSER) {
     const nodeResult = await tryNodeCookies()

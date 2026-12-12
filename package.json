@@ -4,20 +4,18 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "next dev -p ${PORT:-4173}",
+    "dev": "tsx scripts/next-with-env.js dev",
     "build": "next build",
-    "start": "next start -p ${PORT:-4173}",
+    "start": "tsx scripts/next-with-env.js start",
     "map": "npm run start",
-    "db:import": "tsx scripts/import-db.mjs",
-    "dump:dtek": "tsx scripts/dump-dtek.mjs",
-    "dump:status": "tsx scripts/dump-dtek.mjs --phase=status",
-    "dump:schedule": "tsx scripts/dump-dtek.mjs --phase=schedule",
-    "dump:houses": "tsx scripts/dump-dtek.mjs --phase=houses --redo",
-    "dump:houses:kamianske": "tsx scripts/dump-dtek.mjs --place=kamianske --phase=houses --redo",
-    "dump:cookies": "tsx scripts/dump-cookies.mjs",
-    "map:build": "tsx scripts/build-map.mjs",
+    "dump:dtek": "tsx scripts/dump-dtek.js",
+    "dump:status": "tsx scripts/dump-dtek.js --phase=status",
+    "dump:schedule": "tsx scripts/dump-dtek.js --phase=schedule",
+    "dump:houses": "tsx scripts/dump-dtek.js --phase=houses --redo",
+    "dump:cookies": "tsx scripts/dump-cookies.js",
+    "map:build": "tsx scripts/build-map.js",
     "map:refresh": "npm run dump:schedule && npm run map:build",
-    "clean:data": "node scripts/clean-data.mjs"
+    "clean:data": "node scripts/clean-data.js"
   },
   "engines": {
     "node": ">=22"
@@ -28,7 +26,8 @@
     "maplibre-gl": "^6.22.0",
     "next": "^15.5.29",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "server-only": "^0.0.1"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.3.5",

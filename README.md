@@ -16,40 +16,27 @@
 ## Швидкий старт
 
 ```bash
-cp .env.example .env.local   # ADMIN_PASSWORD, SQLITE_PATH, DTEK_COOKIE, …
+cp .env.example .env.local   # ADMIN_PASSWORD, SQLITE_PATH, PORT, PUBLIC_HOST, …
 npm install
-npm run db:import            # один раз: checkpoint/dtek JSON → SQLite (якщо .db ще немає)
-npm run map:build            # OSM + join → data/map.json + data/places/*.json
-npm run build && npm start   # http://127.0.0.1:4173
-# або: npm run dev
+npm run build && npm start   # або: npm run dev
 ```
+
+SQLite створюється порожньою при першому старті. Міста / дамп / графік — з **`/admin`** (не імпорт старих JSON).
 
 Адмінка: `/admin` (пароль з `ADMIN_PASSWORD`).
-
-Оновити лише розклад:
-
-```bash
-npm run map:refresh   # dump:schedule + map:build
-```
-
-Повторно обійти будинки й оновити групи:
-
-```bash
-npm run dump:houses
-```
 
 ---
 
 ## Стек
 
-- **Next.js** (App Router) — UI карти, API, адмінка, авто-poll розкладу (`instrumentation`)
+- **Next.js** (App Router) — UI карти, API, адмінка, авто-poll розкладу (старт з root layout)
 - **React + Tailwind CSS** — стилі лише класами Tailwind (+ CSS MapLibre)
-- **SQLite** (`better-sqlite3`) — усе, що тягнемо з ДТЕК: адреси→групи, графіки, довідник вулиць, кеш live-аварій, job/scheduler/lockout
+- **SQLite** (`better-sqlite3`) — усе, що тягнемо з ДТЕК: адреси→групи, графіки, довідник вулиць, кеш live-аварій, places, job/scheduler/lockout
 - Артефакти `map:build` (`data/map.json`, `data/places/*.json`, OSM-кеші) лишаються **файлами**
 
 Шлях до БД: `SQLITE_PATH` у `.env.local` (default `data/map-yasno.db`). Бэкап з адмінки скачує саме цей файл.
 
-Секрети — у **`.env.local`** і локально, і на проді (`next start` його теж читає). Окремий prod-файл не потрібен. Не в `public/`, без префікса `NEXT_PUBLIC_`. Старий `config/serve.env` більше не використовується.
+Секрети — у **`.env.local`** і локально, і на проді (`next start` його теж читає). Окремий prod-файл не потрібен. Не в `public/`, без префікса `NEXT_PUBLIC_`.
 
 ---
 
@@ -67,24 +54,9 @@ npm run dump:houses
 
 ## Населені пункти
 
-Конфіг: [`config/places.json`](config/places.json) (хелпери: [`scripts/places.mjs`](scripts/places.mjs)).
+Реєстр НП живе в **SQLite** (таблиця `places`), не в JSON. Додавання / вимкнення — **`/admin/places`**: пошук імен ДТЕК + Nominatim (`areaId` / `bbox`, `center`, slug `id`), опційно одразу дамп.
 
-Додавати зручніше з **`/admin/places`**: пошук точних імен у довіднику ДТЕК (SQLite) + Nominatim → `areaId` / `bbox`, `center`, slug `id`. Можна одразу запустити дамп place’а.
-
-Ручне заповнення JSON (якщо треба):
-
-| Поле | Що писати |
-|------|-----------|
-| `id` | латиниця, унікальний ключ |
-| `label` | підпис у селекті |
-| `enabled` | `true` / `false` |
-| `center` | `[lng, lat]` |
-| `zoom` | зазвичай `11`–`14` |
-| `dtekCities` | **точні** рядки з довідника ДТЕК (`м.`, `смт`, `с-ще`, обидва апострофи) |
-| `osm.areaId` | `3600000000 + osm_relation_id` **або** `osm.bbox` |
-| `osm.file` | `data/osm-{id}.json` |
-
-Перевірка: `npm run dump:status`.
+Поля place: `id`, `label`, `enabled`, `center`, `zoom`, `dtekCities`, `osm.areaId` або `osm.bbox`, `osm.file`.
 
 ---
 
@@ -92,19 +64,12 @@ npm run dump:houses
 
 | Script | Що робить |
 |--------|-----------|
-| `npm run dev` / `build` / `start` | Next.js (порт `PORT`, default `4173`) |
+| `npm run dev` / `build` / `start` | Next.js; `PORT` + опційно `HOST` / `PUBLIC_HOST` / `PUBLIC_PORT` з `.env.local` |
 | `npm run map` | alias на `start` |
-| `npm run db:import` | JSON checkpoint/export → SQLite (`--force` перезапише) |
-| `npm run dump:dtek` | дамп адрес (pending place’и з конфігу) → SQLite |
-| `npm run dump:status` | покриття place’ів |
-| `npm run dump:schedule` | лише розклад → SQLite |
-| `npm run dump:houses` | redo груп (+ drift CSV) |
-| `npm run dump:cookies` | оновити `DTEK_COOKIE` у `.env.local` (Node → Chrome CDP) |
-| `npm run map:build` | читає SQLite → `data/map.json` + `places/*.json` (+ `hasTomorrow`) |
-| `npm run map:refresh` | schedule + build |
+| `npm run dump:*` / `map:build` | внутрішні воркери (їх викликає адмінка / cron через `lib/jobs`) |
 | `npm run clean:data` | прибрати сміття в `data/` |
 
-CLI-скрипти, що чіпають `lib/*.ts`, запускаються через **tsx**.
+Дані з нуля: `/admin/places` → додати НП → дамп → оновити графік. Джерело правди — SQLite; sidecar JSON (`schedule-fetch`, `schedule-meta`, `dtek-dnem`) більше не пишуться.
 
 ---
 
@@ -136,24 +101,33 @@ CLI-скрипти, що чіпають `lib/*.ts`, запускаються ч�
                                ▼
                           map:build ──► map.json + places/*.json
                                │
-Next instrumentation (poll) ───┘
+          layout ensureScheduler (poll) ───┘
                                │
                          Next API + React map + /admin
 ```
 
 | Зберігання | Призначення |
 |-------------|-------------|
-| SQLite | houses, schedule_slots, streets_by_city, done_streets, street_outage_cache, jobs, scheduler, admin_lockout |
+| SQLite | houses, schedule_slots, streets_by_city, done_streets, street_outage_cache, places, jobs, scheduler, admin_lockout, meta (fetchStatus, …) |
 | `data/map.json` | маніфест UI (groups, today/tomorrow, places index) |
 | `data/places/{id}.json` | геометрія одного НП |
 | `data/osm-*.json` | кеш Overpass |
-| `config/places.json` | реєстр НП для селекту / dump / OSM |
 
 ---
 
 ## Env (`.env.local`)
 
-Див. [`.env.example`](.env.example): `ADMIN_PASSWORD`, `SQLITE_PATH`, `DTEK_COOKIE`, `SCHEDULE_*`, `STREET_OUTAGE_*`, Overpass pacing, тощо. Shell-env має пріоритет над файлом.
+Див. [`.env.example`](.env.example). Shell-env має пріоритет над файлом.
+
+| Ключ | Навіщо |
+|------|--------|
+| `PORT` | порт процесу Next (один для app) |
+| `HOST` | на чому слухати: `127.0.0.1` або `0.0.0.0` |
+| `PUBLIC_HOST` | адреса в браузері: localhost / домен / публічний IP (для лога URL) |
+| `PUBLIC_PORT` | зовнішній порт, якщо NAT ≠ `PORT` |
+| `ADMIN_PASSWORD`, `SQLITE_PATH`, `DTEK_COOKIE`, … | адмін, БД, ДТЕК |
+
+Приклад прод за NAT: `PORT=4173`, `HOST=0.0.0.0`, `PUBLIC_HOST=93.x.x.x`, `PUBLIC_PORT=1234` → в логу `http://93.x.x.x:1234`.
 
 ---
 

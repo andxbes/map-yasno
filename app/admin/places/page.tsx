@@ -76,7 +76,7 @@ export default function AdminPlacesPage() {
           ? `Збережено, але дамп: ${data.dumpError}`
           : startDump
             ? 'Збережено і запущено дамп'
-            : 'Збережено в config/places.json',
+            : 'Збережено в SQLite',
       )
       setDraft(null)
       setSelectedDtek([])

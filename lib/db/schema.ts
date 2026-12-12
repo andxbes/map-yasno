@@ -87,6 +87,14 @@ CREATE TABLE IF NOT EXISTS admin_lockout (
   fail_count INTEGER NOT NULL DEFAULT 0,
   locked_until INTEGER
 );
+
+CREATE TABLE IF NOT EXISTS places (
+  id TEXT PRIMARY KEY,
+  label TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  config_json TEXT NOT NULL
+);
 `
 
 export function applySchema(db) {

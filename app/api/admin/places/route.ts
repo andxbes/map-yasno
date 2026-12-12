@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { isAdminRequest } from '../../../../lib/admin-auth'
 import { loadProjectEnvSync } from '../../../../lib/env'
-import { readPlacesConfig, upsertPlace } from '../../../../lib/places-config'
+import { listPlaces, patchPlace, upsertPlace } from '../../../../lib/places-config'
 import { runPlaceDump } from '../../../../lib/jobs'
 
 export const runtime = 'nodejs'
@@ -13,8 +13,7 @@ export async function GET(request: Request) {
   if (!isAdminRequest(request)) {
     return NextResponse.json({ error: 'unauthorized' }, { status: 401 })
   }
-  const config = readPlacesConfig()
-  return NextResponse.json({ places: config.places || [] })
+  return NextResponse.json({ places: listPlaces({ includeDisabled: true }) })
 }
 
 export async function POST(request: Request) {
@@ -59,12 +58,12 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ error: 'unauthorized' }, { status: 401 })
   }
   const body = await request.json().catch(() => ({}))
-  const config = readPlacesConfig()
-  const places = config.places || []
-  const idx = places.findIndex((row: { id: string }) => row.id === body.id)
-  if (idx < 0) return NextResponse.json({ error: 'not found' }, { status: 404 })
-  places[idx] = { ...places[idx], ...body.patch }
-  const { writePlacesConfig } = await import('../../../../lib/places-config')
-  writePlacesConfig({ ...config, places })
-  return NextResponse.json({ ok: true, place: places[idx] })
+  try {
+    const place = patchPlace(body.id, body.patch || {})
+    return NextResponse.json({ ok: true, place })
+  } catch (error) {
+    const message = (error as Error).message
+    const status = /not found/i.test(message) ? 404 : 400
+    return NextResponse.json({ error: message }, { status })
+  }
 }

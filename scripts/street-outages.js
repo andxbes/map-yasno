@@ -14,12 +14,11 @@ import { fileURLToPath } from 'node:url'
 import { getDb, getOutageCache, loadStateFromDb, setOutageCache } from '../lib/db/index.ts'
 import { loadProjectEnvSync } from '../lib/env.ts'
 import { ENV_LOCAL_PATH, resolveSqlitePath } from '../lib/paths.ts'
-import { dtekHttpsRequest } from './dtek-http.mjs'
-import { classifyDtekBlock, dtekBlockedError, looksLikeWafBody } from './dtek-waf.mjs'
-import { PLACES } from './places.mjs'
+import { dtekHttpsRequest } from './dtek-http.js'
+import { classifyDtekBlock, dtekBlockedError, looksLikeWafBody } from './dtek-waf.js'
+import { loadPlaces } from './places.js'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const SERVE_ENV_PATH = ENV_LOCAL_PATH
 loadProjectEnvSync()
 
 const PAGE = 'https://www.dtek-dnem.com.ua/ua/shutdowns'
@@ -247,11 +246,11 @@ function parseCookieHeader(raw) {
   return jar
 }
 
-/** Always prefer fresh DTEK_COOKIE from serve.env (dump:cookies without map restart). */
-function readDtekCookieFromServeEnvFile() {
-  if (!existsSync(SERVE_ENV_PATH)) return ''
+/** Re-read DTEK_COOKIE from .env.local (dump:cookies without map restart). */
+function readDtekCookieFromEnvLocal() {
+  if (!existsSync(ENV_LOCAL_PATH)) return ''
   try {
-    const text = readFileSync(SERVE_ENV_PATH, 'utf8')
+    const text = readFileSync(ENV_LOCAL_PATH, 'utf8')
     for (const line of text.split(/\r?\n/)) {
       const trimmed = line.trim()
       if (!trimmed.startsWith('DTEK_COOKIE=') || trimmed.startsWith('#')) continue
@@ -271,7 +270,7 @@ function readDtekCookieFromServeEnvFile() {
 }
 
 async function loadBrowserCookieHeader() {
-  const fromFile = readDtekCookieFromServeEnvFile()
+  const fromFile = readDtekCookieFromEnvLocal()
   if (fromFile) {
     process.env.DTEK_COOKIE = fromFile
     return { source: 'DTEK_COOKIE', header: fromFile }
@@ -609,7 +608,7 @@ function resolveCityKeys(streetsByCity, city) {
     out.push(name)
   }
 
-  for (const place of PLACES) {
+  for (const place of loadPlaces()) {
     if (normName(place.label) !== needle && place.id !== city) continue
     for (const name of place.dtekCities || []) push(name)
     for (const name of place.streetDtekCities || []) push(name)

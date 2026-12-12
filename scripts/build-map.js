@@ -2,8 +2,8 @@
 /**
  * Hybrid map: DTEK addresses × OSM buildings + OSM named highways → data/map.json
  *
- *   node scripts/build-map.mjs
- *   node scripts/build-map.mjs --place=auly,yelyzavetivka
+ *   node scripts/build-map.js
+ *   node scripts/build-map.js --place=auly,yelyzavetivka
  *
  * Buildings (polygons) where OSM has addr:*; streets (lines) where OSM has
  * highway+name matched to DTEK street names — covers villages with few footprints.
@@ -16,11 +16,11 @@ import { getDb, getScheduleBundle, listAddresses } from '../lib/db/index.ts'
 import { loadProjectEnvSync } from '../lib/env.ts'
 import { resolveSqlitePath } from '../lib/paths.ts'
 import {
-  ENABLED_PLACES,
+  getEnabledPlaces,
   osmBuildingsFile,
   osmStreetsFile,
   resolvePlaces,
-} from './places.mjs'
+} from './places.js'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 loadProjectEnvSync()
@@ -1053,7 +1053,7 @@ async function main() {
   }
   const citiesInDump = new Set(allAddresses.map((row) => row.city))
 
-  const requested = placeArg ? resolvePlaces(placeArg) : ENABLED_PLACES
+  const requested = placeArg ? resolvePlaces(placeArg) : getEnabledPlaces()
   const activePlaces = requested.filter((place) =>
     place.dtekCities.some((name) => citiesInDump.has(name)),
   )
@@ -1061,7 +1061,7 @@ async function main() {
     throw new Error(
       placeArg
         ? `no dumped DTEK addresses for --place=${placeArg}`
-        : 'no dumped DTEK addresses match any enabled place in config/places.json',
+        : 'no dumped DTEK addresses match any enabled place in SQLite places',
     )
   }
 
@@ -1237,14 +1237,6 @@ async function main() {
   }
 
   await writeJsonAtomic(outPath, payload)
-
-  const metaPath = path.join(path.dirname(outPath), 'schedule-meta.json')
-  await writeJsonAtomic(metaPath, {
-    today: payload.today || null,
-    tomorrow: payload.tomorrow || null,
-    hasTomorrow: payload.hasTomorrow || false,
-    updatedAt: payload.updatedAt || null,
-  })
 
   console.log(
     `wrote ${outPath} (manifest) + ${placeChunks.length} place files; buildings=${buildingFeatures.length} streetSegs=${streetFeatures.length} matchedStreets=${matchedStreets} dtek=${dtekHouses}`,

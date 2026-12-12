@@ -4,7 +4,7 @@ import { getDb, getMeta, listJobRuns } from '../../../../lib/db/index'
 import { loadProjectEnvSync } from '../../../../lib/env'
 import { schedulerStatus } from '../../../../lib/jobs'
 import { resolveSqlitePath } from '../../../../lib/paths'
-import { readPlacesConfig } from '../../../../lib/places-config'
+import { listPlaces } from '../../../../lib/places-config'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -28,7 +28,7 @@ export async function GET(request: Request) {
       today: getMeta(db, 'today'),
       updatedAt: getMeta(db, 'scheduleUpdatedAt'),
     },
-    places: (readPlacesConfig().places || []).map((p: { id: string; label: string; enabled?: boolean }) => ({
+    places: listPlaces({ includeDisabled: true }).map((p: { id: string; label: string; enabled?: boolean }) => ({
       id: p.id,
       label: p.label,
       enabled: p.enabled !== false,

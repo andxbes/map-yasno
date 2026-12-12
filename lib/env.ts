@@ -3,8 +3,7 @@
  * Supports optional single/double quotes around the value.
  */
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-import path from 'node:path'
-import { ENV_LOCAL_PATH, ROOT } from './paths'
+import { ENV_LOCAL_PATH } from './paths'
 
 export function loadEnvFile(filePath) {
   if (!existsSync(filePath)) return false
@@ -29,11 +28,9 @@ export function loadEnvFile(filePath) {
   return true
 }
 
-/** Prefer .env.local; fall back to legacy config/serve.env during migration. */
+/** Load `.env.local` into process.env (does not override existing keys). */
 export function loadProjectEnvSync() {
   if (loadEnvFile(ENV_LOCAL_PATH)) return ENV_LOCAL_PATH
-  const serve = path.join(ROOT, 'config', 'serve.env')
-  if (loadEnvFile(serve)) return serve
   return null
 }
 

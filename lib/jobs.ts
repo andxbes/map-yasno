@@ -3,6 +3,7 @@
  * In-process job runner for admin + schedule cron.
  * Spawns dump/build scripts; one houses job at a time.
  */
+import 'server-only'
 import { spawn } from 'node:child_process'
 import path from 'node:path'
 import {
@@ -63,13 +64,13 @@ export async function runScheduleRefresh({ reason = 'manual', forceBuild = false
     const beforeUpdated = getMeta(db, 'scheduleUpdatedAt')
     let log = ''
     try {
-      const dump = await runNodeScript('scripts/dump-dtek.mjs', ['--phase=schedule'])
+      const dump = await runNodeScript('scripts/dump-dtek.js', ['--phase=schedule'])
       log += dump.log + '\n'
       const afterToday = getMeta(db, 'today')
       const afterUpdated = getMeta(db, 'scheduleUpdatedAt')
       const changed = afterToday !== beforeToday || afterUpdated !== beforeUpdated
       if (forceBuild || changed) {
-        const build = await runNodeScript('scripts/build-map.mjs')
+        const build = await runNodeScript('scripts/build-map.js')
         log += build.log + '\n'
       } else {
         log += 'map:build skipped (schedule unchanged)\n'
@@ -110,11 +111,11 @@ export async function runHousesRebuild({ places = [], build = true } = {}) {
   const promise = (async () => {
     let log = ''
     try {
-      const dump = await runNodeScript('scripts/dump-dtek.mjs', args)
+      const dump = await runNodeScript('scripts/dump-dtek.js', args)
       log += dump.log + '\n'
       if (build) {
         const buildArgs = places.length ? [`--place=${placeArg}`] : []
-        const built = await runNodeScript('scripts/build-map.mjs', buildArgs)
+        const built = await runNodeScript('scripts/build-map.js', buildArgs)
         log += built.log + '\n'
       }
       finishJobRun(jobId, { status: 'ok', message: 'done', logText: log }, db)
@@ -144,7 +145,7 @@ export async function runCookiesRefresh() {
   const jobId = insertJobRun({ kind: 'cookies', status: 'running' }, db)
   const promise = (async () => {
     try {
-      const result = await runNodeScript('scripts/dump-cookies.mjs')
+      const result = await runNodeScript('scripts/dump-cookies.js')
       finishJobRun(jobId, { status: 'ok', message: 'cookies updated', logText: result.log }, db)
       return { ok: true, log: result.log }
     } catch (error) {
@@ -179,12 +180,12 @@ export async function runPlaceDump(placeId) {
   const promise = (async () => {
     let log = ''
     try {
-      const dump = await runNodeScript('scripts/dump-dtek.mjs', [
+      const dump = await runNodeScript('scripts/dump-dtek.js', [
         `--place=${placeId}`,
         '--phase=houses',
       ])
       log += dump.log + '\n'
-      const build = await runNodeScript('scripts/build-map.mjs', [`--place=${placeId}`])
+      const build = await runNodeScript('scripts/build-map.js', [`--place=${placeId}`])
       log += build.log + '\n'
       finishJobRun(jobId, { status: 'ok', message: 'done', logText: log }, db)
       return { ok: true, log }

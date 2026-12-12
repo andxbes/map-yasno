@@ -11,7 +11,7 @@ export async function GET(request: Request) {
   const city = url.searchParams.get('city') || ''
   const street = url.searchParams.get('street') || ''
   try {
-    const { getStreetOutages } = await import('../../../scripts/street-outages.mjs')
+    const { getStreetOutages } = await import('../../../scripts/street-outages.js')
     const payload = await getStreetOutages(city, street)
     return NextResponse.json(payload)
   } catch (error) {

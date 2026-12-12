@@ -1,7 +1,8 @@
+/**
+ * Kept for Next instrumentation hook compatibility.
+ * Schedule cron starts from app/layout.tsx via ensureScheduler() —
+ * instrumentation webpack cannot reliably bundle better-sqlite3 / node:*.
+ */
 export async function register() {
-  if (process.env.NEXT_RUNTIME === 'edge') return
-  const { loadProjectEnvSync } = await import('./lib/env')
-  loadProjectEnvSync()
-  const { startScheduleCron } = await import('./lib/jobs')
-  startScheduleCron()
+  // no-op
 }
