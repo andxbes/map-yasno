@@ -1,0 +1,12 @@
+---
+description: Prefer Tailwind utility classes; no custom CSS for UI
+alwaysApply: true
+---
+
+# Tailwind only for UI
+
+- Style UI with **Tailwind utility classes** in JSX/HTML (`className` / `class`).
+- Do **not** add new component CSS in `globals.css`, CSS modules, or ad-hoc `<style>` blocks.
+- `globals.css` may keep: Tailwind/`@theme` tokens, MapLibre import, and minimal library chrome (`html`/`body`, `.maplibregl-*`) via `@apply` when the DOM is not ours.
+- Popup/HTML strings (MapLibre `setHTML`) must embed Tailwind classes, not bespoke selectors like `.live-outage`.
+- If a look needs a repeated set of utilities, reuse a string constant or small helper — still Tailwind classes, not a custom CSS rule.

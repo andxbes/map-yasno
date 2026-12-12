@@ -18,8 +18,12 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'select places' }, { status: 400 })
   }
   try {
-    const result = await runHousesRebuild({ places, build: body.build !== false })
-    return NextResponse.json({ ...result, ok: true, message: 'Групи оновлено' })
+    // Long job — client polls status; dump then map:build when build≠false.
+    void runHousesRebuild({ places, build: body.build !== false }).catch(() => {})
+    return NextResponse.json({
+      ok: true,
+      message: 'Дамп груп запущено (потім автоматично map:build)',
+    })
   } catch (error) {
     const status = Number((error as { status?: number }).status) || 500
     return NextResponse.json({ error: (error as Error).message }, { status })

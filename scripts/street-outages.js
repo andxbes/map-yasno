@@ -7,26 +7,25 @@
  * race the cookie jar → first OK, next WAF).
  */
 import { randomBytes } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { getDb, getOutageCache, loadStateFromDb, setOutageCache } from '../lib/db/index.ts'
+import {
+  getDb,
+  getDtekCookie,
+  getOutageCache,
+  loadStateFromDb,
+  setOutageCache,
+} from '../lib/db/index.ts'
 import { loadProjectEnvSync } from '../lib/env.ts'
-import { ENV_LOCAL_PATH, resolveSqlitePath } from '../lib/paths.ts'
+import { resolveSqlitePath } from '../lib/paths.ts'
 import { dtekHttpsRequest } from './dtek-http.js'
 import { classifyDtekBlock, dtekBlockedError, looksLikeWafBody } from './dtek-waf.js'
 import { loadPlaces } from './places.js'
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 loadProjectEnvSync()
 
 const PAGE = 'https://www.dtek-dnem.com.ua/ua/shutdowns'
 const AJAX = 'https://www.dtek-dnem.com.ua/ua/ajax'
 const HTTP_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
-const COOKIE_FILE = path.join(ROOT, 'config', 'dtek.cookies')
-
 const CACHE_MS = Math.max(
   60_000,
   Number(process.env.STREET_OUTAGE_CACHE_MS || 10 * 60_000),
@@ -246,48 +245,10 @@ function parseCookieHeader(raw) {
   return jar
 }
 
-/** Re-read DTEK_COOKIE from .env.local (dump:cookies without map restart). */
-function readDtekCookieFromEnvLocal() {
-  if (!existsSync(ENV_LOCAL_PATH)) return ''
-  try {
-    const text = readFileSync(ENV_LOCAL_PATH, 'utf8')
-    for (const line of text.split(/\r?\n/)) {
-      const trimmed = line.trim()
-      if (!trimmed.startsWith('DTEK_COOKIE=') || trimmed.startsWith('#')) continue
-      let value = trimmed.slice('DTEK_COOKIE='.length).trim()
-      if (
-        (value.startsWith('"') && value.endsWith('"')) ||
-        (value.startsWith("'") && value.endsWith("'"))
-      ) {
-        value = value.slice(1, -1)
-      }
-      return value.trim()
-    }
-  } catch {
-    // optional
-  }
-  return ''
-}
-
 async function loadBrowserCookieHeader() {
-  const fromFile = readDtekCookieFromEnvLocal()
-  if (fromFile) {
-    process.env.DTEK_COOKIE = fromFile
-    return { source: 'DTEK_COOKIE', header: fromFile }
-  }
-  const fromEnv = String(process.env.DTEK_COOKIE || '').trim()
-  if (fromEnv) return { source: 'DTEK_COOKIE', header: fromEnv }
-  try {
-    const lines = (await readFile(COOKIE_FILE, 'utf8'))
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter((line) => line && !line.startsWith('#'))
-    const header = lines.join('; ').trim()
-    if (header) return { source: path.relative(ROOT, COOKIE_FILE), header }
-  } catch {
-    // optional
-  }
-  return null
+  const header = getDtekCookie(getDb(resolveSqlitePath())).trim()
+  if (!header) return null
+  return { source: 'sqlite:meta.dtekCookie', header }
 }
 
 function extractYiiCsrf(cookieValue) {

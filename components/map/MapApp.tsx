@@ -58,8 +58,138 @@ type CityManifest = {
 
 type PlacePack = { features: Feature[]; streets: Feature[] }
 
+type LiveHouseRow = {
+  house?: string
+  active?: boolean
+  subType?: string | null
+  start?: string | null
+  end?: string | null
+  groups?: string[]
+}
+
+type StreetOutagesPayload = {
+  ok?: boolean
+  houses?: Record<string, LiveHouseRow> | LiveHouseRow[]
+  aliases?: string[]
+  activeCount?: number
+  houseCount?: number
+  updateTimestamp?: string | null
+  cached?: boolean
+  error?: string
+  blocked?: boolean
+  geoBlocked?: boolean
+}
+
 function bboxOverlaps(a: number[], b: number[]) {
   return a[0] <= b[2] && a[2] >= b[0] && a[1] <= b[3] && a[3] >= b[1]
+}
+
+function escapeHtml(value: unknown) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+}
+
+function normHouseClient(value: unknown) {
+  return String(value || '')
+    .toUpperCase()
+    .replace(/\s+/g, '')
+    .replace(/[.\-_/]/g, '')
+    .replace(/A/g, 'А')
+    .replace(/B/g, 'В')
+    .replace(/C/g, 'С')
+    .replace(/E/g, 'Е')
+    .replace(/H/g, 'Н')
+    .replace(/I/g, 'І')
+    .replace(/K/g, 'К')
+    .replace(/M/g, 'М')
+    .replace(/O/g, 'О')
+    .replace(/P/g, 'Р')
+    .replace(/T/g, 'Т')
+    .replace(/X/g, 'Х')
+}
+
+function buildingKey(feature: Feature) {
+  const p = feature.properties || {}
+  return `${p.placeId || ''}\n${p.street || ''}\n${p.house || ''}`
+}
+
+function ringCentroid(ring: number[][] | undefined) {
+  if (!Array.isArray(ring) || !ring.length) return null
+  let lng = 0
+  let lat = 0
+  let n = 0
+  for (const pt of ring) {
+    if (!Array.isArray(pt) || pt.length < 2) continue
+    lng += Number(pt[0])
+    lat += Number(pt[1])
+    n += 1
+  }
+  if (!n) return null
+  return { lng: lng / n, lat: lat / n }
+}
+
+function featureCentroid(feature: Feature) {
+  const geometry = feature?.geometry
+  if (!geometry) return null
+  if (geometry.type === 'Polygon') return ringCentroid(geometry.coordinates?.[0] as number[][] | undefined)
+  if (geometry.type === 'MultiPolygon') {
+    return ringCentroid((geometry.coordinates?.[0] as number[][][] | undefined)?.[0])
+  }
+  return null
+}
+
+function extendBounds(bounds: maplibre.LngLatBounds, geometry: Feature['geometry']) {
+  if (!geometry) return
+  if (geometry.type === 'Polygon' || geometry.type === 'MultiPolygon') {
+    const rings =
+      geometry.type === 'Polygon'
+        ? [geometry.coordinates?.[0] || []]
+        : (geometry.coordinates || []).map((poly) => (poly as number[][][])[0] || [])
+    for (const ring of rings) {
+      for (const point of ring as number[][]) {
+        if (Array.isArray(point) && point.length >= 2) bounds.extend([point[0], point[1]])
+      }
+    }
+  } else if ((geometry as { type?: string }).type === 'LineString') {
+    for (const point of ((geometry as { coordinates?: number[][] }).coordinates as number[][]) || []) {
+      if (Array.isArray(point) && point.length >= 2) bounds.extend([point[0], point[1]])
+    }
+  }
+}
+
+function housesRecord(raw: StreetOutagesPayload['houses']): Record<string, LiveHouseRow> {
+  if (!raw) return {}
+  if (Array.isArray(raw)) {
+    const out: Record<string, LiveHouseRow> = {}
+    for (const row of raw) {
+      const key = String(row.house || '')
+      if (key) out[key] = row
+    }
+    return out
+  }
+  return raw
+}
+
+function activeOutageRows(payload: StreetOutagesPayload | null) {
+  return Object.entries(housesRecord(payload?.houses))
+    .filter(([, row]) => row?.active)
+    .map(([house, row]) => ({ house, row }))
+    .sort((a, b) => String(a.house).localeCompare(String(b.house), 'uk', { numeric: true }))
+}
+
+function lookupLiveHouse(payload: StreetOutagesPayload | null, house: unknown) {
+  const houses = housesRecord(payload?.houses)
+  if (!payload || house == null || house === '') return null
+  const exact = houses[String(house)]
+  if (exact) return exact
+  const want = normHouseClient(house)
+  for (const [key, row] of Object.entries(houses)) {
+    if (normHouseClient(key) === want) return row
+  }
+  return null
 }
 
 export default function MapApp() {
@@ -69,6 +199,18 @@ export default function MapApp() {
   const placeCache = useRef<globalThis.Map<string, PlacePack>>(new globalThis.Map())
   const placeLoading = useRef<globalThis.Map<string, Promise<void>>>(new globalThis.Map())
   const visiblePlaceIds = useRef(new Set<string>())
+  const popupSeqRef = useRef(0)
+  const outageHouseIndexRef = useRef(
+    new globalThis.Map<string, { feature: Feature; lng: number; lat: number }>(),
+  )
+  const showFeaturePopupRef = useRef<
+    ((feature: Feature, lngLat: maplibre.LngLatLike) => void) | null
+  >(null)
+  const selectedRef = useRef(new Set<string>())
+  const scheduleDayRef = useRef<'today' | 'tomorrow'>('today')
+  const followNowRef = useRef(true)
+  const selectedMinuteRef = useRef(0)
+  const groupByIdRef = useRef(new globalThis.Map<string, Group>())
 
   const [city, setCity] = useState<CityManifest | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -109,6 +251,12 @@ export default function MapApp() {
         ? nowMinute()
         : selectedMinute
 
+  selectedRef.current = selected
+  scheduleDayRef.current = scheduleDay
+  followNowRef.current = followNow
+  selectedMinuteRef.current = selectedMinute
+  groupByIdRef.current = groupById
+
   const publishVisible = useCallback(() => {
     const nextBuildings: Feature[] = []
     const nextStreets: Feature[] = []
@@ -138,8 +286,8 @@ export default function MapApp() {
       if (placeCache.current.has(id)) return
       if (placeLoading.current.has(id)) return placeLoading.current.get(id)
       const job = (async () => {
-        const url = placeById.get(id)?.url || `/api/places/${id}`
-        const res = await fetch(url, { cache: 'no-cache' })
+        // Always hit the Next API — manifest `url` (/places/…) is not a static public path.
+        const res = await fetch(`/api/places/${id}`, { cache: 'no-cache' })
         if (!res.ok) throw new Error(`place ${id}`)
         const data = await res.json()
         placeCache.current.set(id, {
@@ -231,7 +379,9 @@ export default function MapApp() {
     ;(async () => {
       try {
         const res = await fetch('/api/city', { cache: 'no-store' })
-        if (!res.ok) throw new Error('Немає map.json — зробіть npm run map:build')
+        if (!res.ok) {
+          throw new Error('Немає map.json — в адмінці натисніть «Побудувати карту» (або redo груп)')
+        }
         const data = (await res.json()) as CityManifest
         if (cancelled) return
         setCity(data)
@@ -255,6 +405,8 @@ export default function MapApp() {
 
   useEffect(() => {
     if (!city || !mapNode.current || mapRef.current) return
+    // Next/webpack often breaks the default worker resolve path.
+    maplibre.setWorkerUrl('/maplibre-gl-worker.mjs')
     const place = placeById.get(activePlaceId) || places[0]
     const map = new maplibre.Map({
       container: mapNode.current,
@@ -265,7 +417,254 @@ export default function MapApp() {
     })
     map.addControl(new maplibre.NavigationControl({ visualizePitch: true }), 'top-right')
     mapRef.current = map
-    popupRef.current = new maplibre.Popup({ closeButton: true, maxWidth: '320px' })
+
+    const clearOutageHighlight = () => {
+      outageHouseIndexRef.current = new globalThis.Map()
+      const empty = { type: 'FeatureCollection', features: [] as never[] }
+      if (map.getSource('outage-hl')) {
+        ;(map.getSource('outage-hl') as maplibre.GeoJSONSource).setData(empty as never)
+      }
+      if (map.getSource('outage-hl-labels')) {
+        ;(map.getSource('outage-hl-labels') as maplibre.GeoJSONSource).setData(empty as never)
+      }
+    }
+
+    const paintOutageHighlight = (payload: StreetOutagesPayload, placeId: unknown) => {
+      if (!map.getSource('outage-hl')) return [] as Feature[]
+      const aliases = new Set((payload.aliases || []).map((name) => String(name)))
+      const activeHouses = new Set<string>()
+      for (const [house, row] of Object.entries(housesRecord(payload.houses))) {
+        if (row?.active) activeHouses.add(normHouseClient(house))
+      }
+      if (!aliases.size || !activeHouses.size) {
+        clearOutageHighlight()
+        return []
+      }
+      const pooled: Feature[] = []
+      for (const pack of placeCache.current.values()) pooled.push(...pack.features)
+      const features = pooled.filter((feature) => {
+        const props = feature.properties || {}
+        if (props.kind === 'street') return false
+        if (placeId && props.placeId && props.placeId !== placeId) return false
+        if (!aliases.has(String(props.street || ''))) return false
+        return activeHouses.has(normHouseClient(props.house))
+      })
+      const seen = new Set<string>()
+      const unique: Feature[] = []
+      const labels: Feature[] = []
+      outageHouseIndexRef.current = new globalThis.Map()
+      for (const feature of features) {
+        const key = buildingKey(feature)
+        if (seen.has(key)) continue
+        seen.add(key)
+        unique.push(feature)
+        const center = featureCentroid(feature)
+        const house = String(feature.properties?.house || '')
+        if (center && house) {
+          outageHouseIndexRef.current.set(normHouseClient(house), {
+            feature,
+            lng: center.lng,
+            lat: center.lat,
+          })
+          labels.push({
+            type: 'Feature',
+            geometry: { type: 'Point', coordinates: [center.lng, center.lat] } as never,
+            properties: { house },
+          })
+        }
+      }
+      ;(map.getSource('outage-hl') as maplibre.GeoJSONSource).setData({
+        type: 'FeatureCollection',
+        features: unique as never,
+      })
+      if (map.getSource('outage-hl-labels')) {
+        ;(map.getSource('outage-hl-labels') as maplibre.GeoJSONSource).setData({
+          type: 'FeatureCollection',
+          features: labels as never,
+        })
+      }
+      return unique
+    }
+
+    const fitOutageHighlight = (features: Feature[]) => {
+      if (!features.length) return
+      const bounds = new maplibre.LngLatBounds()
+      for (const feature of features) extendBounds(bounds, feature.geometry)
+      if (bounds.isEmpty()) return
+      map.fitBounds(bounds, {
+        padding: features.length === 1 ? 100 : 72,
+        maxZoom: features.length === 1 ? 18 : 17,
+        duration: 700,
+      })
+    }
+
+    const liveBox =
+      'mt-2 rounded-lg border px-2.5 py-2 text-[13px]'
+    const liveBoxWarn = `${liveBox} border-orange-300 bg-orange-50 text-orange-800`
+    const liveBoxMuted = `${liveBox} border-line bg-stone-100 font-normal text-muted`
+    const liveBoxErr = `${liveBox} border-red-200 bg-red-50 text-red-800`
+    const liveBoxHouses = `${liveBox} border-red-300 bg-red-50 text-red-900`
+    const liveTitle = 'mb-0.5 font-semibold'
+    const liveSub = 'text-xs text-muted'
+    const liveChip =
+      'appearance-none cursor-pointer rounded-md border border-red-700 bg-white px-1.5 py-0.5 text-xs font-semibold text-red-900 hover:bg-red-100'
+    const liveChipOff = `${liveChip} cursor-default border-dashed opacity-70 hover:bg-white`
+
+    const liveOutageHtml = (
+      payload: StreetOutagesPayload | null,
+      props: Record<string, unknown>,
+      opts: { loading?: boolean; error?: string | null } = {},
+    ) => {
+      if (opts.loading) return `<div class="${liveBoxMuted}">Уточнення з ДТЕК…</div>`
+      if (opts.error) return `<div class="${liveBoxErr}">${escapeHtml(opts.error)}</div>`
+      if (!payload) return ''
+      const houseRow = props.house ? lookupLiveHouse(payload, props.house) : null
+      const active = activeOutageRows(payload)
+      const parts: string[] = []
+      if (houseRow?.active) {
+        parts.push(
+          `<div class="${liveBoxWarn}">` +
+            `<div class="${liveTitle}">${escapeHtml(houseRow.subType || 'Уточнення відключення')}</div>` +
+            `<div>${escapeHtml(houseRow.start || '?')} → ${escapeHtml(houseRow.end || '?')}</div>` +
+            (houseRow.groups?.length
+              ? `<div class="${liveSub}">${escapeHtml(houseRow.groups.map(groupLabel).join(', '))}</div>`
+              : '') +
+            `</div>`,
+        )
+      } else if (props.house) {
+        parts.push(
+          `<div class="${liveBoxMuted}">Немає live-уточнення по цьому будинку (лише графік групи)</div>`,
+        )
+      }
+      if (active.length) {
+        const chips = active
+          .map(({ house, row }) => {
+            const onMap = outageHouseIndexRef.current.has(normHouseClient(house))
+            const title = escapeHtml(row.subType || 'уточнення')
+            const cls = onMap ? liveChip : liveChipOff
+            const tip = onMap ? title : `${title} (немає контуру на карті)`
+            return `<button type="button" class="${cls}" data-outage-house="${escapeHtml(house)}" title="${tip}">${escapeHtml(house)}</button>`
+          })
+          .join('')
+        parts.push(
+          `<div class="${liveBoxHouses}">` +
+            `<div class="${liveTitle}">Аварійні / уточнення на вулиці</div>` +
+            `<div class="mt-1.5 flex max-h-40 flex-wrap gap-1 overflow-x-hidden overflow-y-auto">${chips}</div>` +
+            `</div>`,
+        )
+      }
+      const stamp = payload.updateTimestamp
+        ? ` · ДТЕК ${escapeHtml(payload.updateTimestamp)}`
+        : ''
+      const cache = payload.cached ? ' · кеш' : ''
+      parts.push(
+        `<div class="${liveSub}">На вулиці live: ${payload.activeCount || 0} з ${payload.houseCount || 0}${stamp}${cache}</div>`,
+      )
+      return parts.join('')
+    }
+
+    const popupBaseHtml = (feature: Feature, liveBlock = '') => {
+      const props = feature.properties || {}
+      const isStreet = props.kind === 'street' || !props.house
+      const allGroups = isStreet
+        ? [props.group].filter(Boolean).map(String)
+        : Array.isArray(props.groups)
+          ? props.groups.map(String)
+          : String(props.groups || props.group || '')
+              .split('|')
+              .filter(Boolean)
+      const selectedNow = selectedRef.current
+      const groupsOrdered = selectedNow.size
+        ? [
+            ...allGroups.filter((id) => selectedNow.has(id)),
+            ...allGroups.filter((id) => !selectedNow.has(id)),
+          ]
+        : allGroups
+      const day = scheduleDayRef.current
+      const m =
+        day === 'tomorrow'
+          ? snapMinute(selectedMinuteRef.current)
+          : followNowRef.current
+            ? nowMinute()
+            : selectedMinuteRef.current
+      const gmap = groupByIdRef.current
+      const cityLine = props.city ? `<div class="${liveSub}">${escapeHtml(props.city)}</div>` : ''
+      const title = isStreet
+        ? escapeHtml(props.street)
+        : `${escapeHtml(props.street)}, ${escapeHtml(props.house)}`
+      const lines = groupsOrdered
+        .map((id) => {
+          const item = gmap.get(id)
+          const st = statusAt(gmap, id, m, day)
+          const dim = selectedNow.size && !selectedNow.has(id) ? 'opacity-50' : ''
+          return `<div class="${dim}"><b style="color:${item?.color || '#111'}" title="${escapeHtml(id)}">${groupLabel(id)}</b> · ${st ? STATUS[st as keyof typeof STATUS] || st : 'немає слота'}</div>`
+        })
+        .join('')
+      const multiNote = !isStreet && allGroups.length > 1 ? ' · кілька груп' : ''
+      return `<div><b>${title}</b>${cityLine}<div>${lines}</div><div class="${liveSub}">${clockLabel(m)}${multiNote}</div>${liveBlock}</div>`
+    }
+
+    const showFeaturePopup = (feature: Feature, lngLat: maplibre.LngLatLike) => {
+      const props = feature.properties || {}
+      const seq = ++popupSeqRef.current
+      popupRef.current?.remove()
+      clearOutageHighlight()
+
+      const popup = new maplibre.Popup({ closeButton: true, maxWidth: '300px' })
+        .setLngLat(lngLat)
+        .setHTML(popupBaseHtml(feature, liveOutageHtml(null, props, { loading: true })))
+        .addTo(map)
+      popupRef.current = popup
+      popup.on('close', () => {
+        if (popupRef.current === popup) popupRef.current = null
+        if (seq === popupSeqRef.current) clearOutageHighlight()
+      })
+
+      const cityName = props.city
+      const streetName = props.street
+      if (!cityName || !streetName) {
+        popup.setHTML(
+          popupBaseHtml(feature, liveOutageHtml(null, props, { error: 'Немає міста/вулиці для запиту' })),
+        )
+        return
+      }
+
+      void fetch(
+        `/api/street-outages?city=${encodeURIComponent(String(cityName))}&street=${encodeURIComponent(String(streetName))}`,
+      )
+        .then(async (res) => {
+          const data = (await res.json().catch(() => null)) as StreetOutagesPayload | null
+          if (seq !== popupSeqRef.current || popupRef.current !== popup) return
+          if (!res.ok || !data?.ok) {
+            const message = data?.geoBlocked
+              ? 'ДТЕК блокує IP сервера (Imperva Error 15 / geo) — не порт карти'
+              : data?.blocked
+                ? 'ДТЕК зараз блокує запит (WAF)'
+                : data?.error || `HTTP ${res.status}`
+            popup.setHTML(popupBaseHtml(feature, liveOutageHtml(null, props, { error: message })))
+            return
+          }
+          const highlighted = paintOutageHighlight(data, props.placeId)
+          popup.setHTML(popupBaseHtml(feature, liveOutageHtml(data, props)))
+          if (
+            highlighted.length &&
+            (props.kind === 'street' || !props.house || highlighted.length > 1)
+          ) {
+            fitOutageHighlight(highlighted)
+          }
+        })
+        .catch((error: Error & { blocked?: boolean; geoBlocked?: boolean }) => {
+          if (seq !== popupSeqRef.current || popupRef.current !== popup) return
+          const message = error.geoBlocked
+            ? 'ДТЕК блокує IP сервера (Imperva Error 15 / geo) — не порт карти'
+            : error.blocked
+              ? 'ДТЕК зараз блокує запит (WAF)'
+              : error.message || 'Не вдалося взяти уточнення'
+          popup.setHTML(popupBaseHtml(feature, liveOutageHtml(null, props, { error: message })))
+        })
+    }
+
+    showFeaturePopupRef.current = showFeaturePopup
 
     map.on('load', () => {
       for (const layer of map.getStyle().layers || []) {
@@ -275,6 +674,11 @@ export default function MapApp() {
       }
       map.addSource('streets', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } })
       map.addSource('buildings', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } })
+      map.addSource('outage-hl', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } })
+      map.addSource('outage-hl-labels', {
+        type: 'geojson',
+        data: { type: 'FeatureCollection', features: [] },
+      })
       map.addLayer({
         id: 'streets',
         type: 'fill',
@@ -305,60 +709,85 @@ export default function MapApp() {
         source: 'buildings',
         paint: { 'line-color': '#a8a29e', 'line-width': 1, 'line-opacity': 0.7 },
       })
+      map.addLayer({
+        id: 'outage-hl-fill',
+        type: 'fill',
+        source: 'outage-hl',
+        paint: { 'fill-color': '#dc2626', 'fill-opacity': 0.45 },
+      })
+      map.addLayer({
+        id: 'outage-hl-line',
+        type: 'line',
+        source: 'outage-hl',
+        paint: { 'line-color': '#7f1d1d', 'line-width': 3.2, 'line-opacity': 1 },
+      })
+      map.addLayer({
+        id: 'outage-hl-dot',
+        type: 'circle',
+        source: 'outage-hl-labels',
+        paint: {
+          'circle-radius': 7,
+          'circle-color': '#fecaca',
+          'circle-stroke-color': '#7f1d1d',
+          'circle-stroke-width': 2,
+        },
+      })
+      map.addLayer({
+        id: 'outage-hl-text',
+        type: 'symbol',
+        source: 'outage-hl-labels',
+        layout: {
+          'text-field': ['get', 'house'],
+          'text-size': 12,
+          'text-font': ['Noto Sans Bold', 'Open Sans Bold', 'Arial Unicode MS Bold'],
+          'text-offset': [0, 1.15],
+          'text-anchor': 'top',
+          'text-allow-overlap': true,
+          'text-ignore-placement': true,
+        },
+        paint: {
+          'text-color': '#7f1d1d',
+          'text-halo-color': '#fff7ed',
+          'text-halo-width': 1.6,
+        },
+      })
       setMapReady(true)
     })
 
     map.on('click', (event: maplibre.MapMouseEvent) => {
       const features = map.queryRenderedFeatures(event.point, { layers: ['buildings', 'streets'] })
-      const feature = features[0]
-      if (!feature || !popupRef.current) return
-      const props = feature.properties || {}
-      const groupIds = String(props.groups || props.group || '')
-        .split('|')
-        .filter(Boolean)
-      const m = scheduleDay === 'tomorrow' ? snapMinute(selectedMinute) : followNow ? nowMinute() : selectedMinute
-      const rows = groupIds
-        .map((id) => {
-          const st = statusAt(groupById, id, m, scheduleDay)
-          return `<div><strong>${groupLabel(id)}</strong> — ${st ? STATUS[st as keyof typeof STATUS] || st : '—'}</div>`
-        })
-        .join('')
-      const title = [props.street, props.house].filter(Boolean).join(', ')
-      popupRef.current
-        .setLngLat(event.lngLat)
-        .setHTML(
-          `<div class="space-y-1"><div class="font-semibold">${title || 'Обʼєкт'}</div><div class="text-muted">${props.city || ''}</div>${rows}<div class="text-xs text-muted">${clockLabel(m)}</div></div>`,
-        )
-        .addTo(map)
-      if (props.city && props.street) {
-        void fetch(
-          `/api/street-outages?city=${encodeURIComponent(String(props.city))}&street=${encodeURIComponent(String(props.street))}`,
-        )
-          .then((r) => r.json())
-          .then((data) => {
-            if (!data?.ok && !data?.houses) return
-            const houses = Array.isArray(data.houses) ? data.houses : []
-            const active = houses.filter((h: { active?: boolean }) => h.active)
-            if (!active.length) return
-            const extra = active
-              .slice(0, 12)
-              .map((h: { house?: string; reason?: string }) => `${h.house || '?'}: ${h.reason || 'уточнення'}`)
-              .join('<br/>')
-            const root = popupRef.current?.getElement()?.querySelector('.maplibregl-popup-content')
-            if (root) {
-              const div = document.createElement('div')
-              div.className = 'mt-2 border-t border-line pt-2 text-xs text-red-700'
-              div.innerHTML = `<strong>Live ДТЕК</strong><br/>${extra}`
-              root.appendChild(div)
-            }
-          })
-          .catch(() => undefined)
-      }
+      const feature = features[0] as Feature | undefined
+      if (!feature) return
+      showFeaturePopup(feature, event.lngLat)
     })
 
+    const onDocClick = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null
+      const outageBtn = target?.closest?.('[data-outage-house]') as HTMLElement | null
+      if (!outageBtn) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (outageBtn.classList.contains('off-map')) return
+      const house = outageBtn.getAttribute('data-outage-house')
+      if (!house) return
+      const hit = outageHouseIndexRef.current.get(normHouseClient(house))
+      if (!hit) return
+      map.flyTo({
+        center: [hit.lng, hit.lat],
+        zoom: Math.max(map.getZoom(), 18),
+        essential: true,
+      })
+      showFeaturePopup(hit.feature, [hit.lng, hit.lat])
+    }
+    document.addEventListener('click', onDocClick)
+
     return () => {
+      document.removeEventListener('click', onDocClick)
+      showFeaturePopupRef.current = null
+      clearOutageHighlight()
       map.remove()
       mapRef.current = null
+      popupRef.current = null
       setMapReady(false)
     }
     // intentionally once after city load
@@ -544,9 +973,6 @@ export default function MapApp() {
 
   const dayIso = scheduleDay === 'tomorrow' ? city.tomorrow : city.today
   const horizonStep = Math.min(DAY_STEPS - 1, Math.floor(minute / STEP_MIN))
-  const summary = `${city.matchedBuildings.toLocaleString('uk')} будинків` +
-    (city.matchedStreets ? ` · ${city.matchedStreets.toLocaleString('uk')} вулиць` : '') +
-    ` на карті з ${city.dtekHouses.toLocaleString('uk')} адрес ДТЕК.`
 
   const panel = (
     <>
@@ -605,7 +1031,6 @@ export default function MapApp() {
             ? `Графік на ${formatScheduleDay(dayIso)}${city.updatedAt ? ` · оновлено ${city.updatedAt}` : ''}`
             : 'Графік: дата невідома'}
         </p>
-        <p className="m-0 text-sm text-muted">{summary}</p>
       </header>
 
       <div className="space-y-2 border-y border-line px-4 py-3">
@@ -749,9 +1174,9 @@ export default function MapApp() {
   )
 
   return (
-    <div className="relative h-dvh md:grid md:grid-cols-[320px_1fr]">
+    <div className="fixed inset-0 grid overflow-hidden md:grid-cols-[320px_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)]">
       <aside
-        className={`fixed inset-y-0 left-0 z-30 flex w-[min(100%,320px)] flex-col border-r border-line bg-panel transition-transform md:static md:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-30 flex h-full min-h-0 max-h-dvh w-[min(100%,320px)] flex-col overflow-hidden border-r border-line bg-panel transition-transform md:static md:max-h-none md:w-auto md:translate-x-0 ${
           panelOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
@@ -766,7 +1191,7 @@ export default function MapApp() {
         />
       )}
 
-      <div ref={mapNode} className="h-full min-h-dvh w-full md:min-h-0" />
+      <div ref={mapNode} className="h-full min-h-0 w-full" />
 
       <button
         type="button"

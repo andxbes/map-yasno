@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx scripts/next-with-env.js dev",
-    "build": "next build",
+    "build": "rm -rf .next/cache node_modules/.cache && next build",
     "start": "tsx scripts/next-with-env.js start",
     "map": "npm run start",
     "dump:dtek": "tsx scripts/dump-dtek.js",

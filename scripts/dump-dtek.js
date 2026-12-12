@@ -22,17 +22,17 @@
  * Talks to DTEK over plain HTTP: Yii2 CSRF + POST /ua/ajax
  * (getStreets / getHomeNum). No browser automation.
  *
- * If Imperva lets the browser through but Node gets 403, seed cookies:
- *   DTEK_COOKIE=... in .env.local (preferred) or config/dtek.cookies
+ * If Imperva lets the browser through but Node gets 403, seed cookies via
+ * /admin/cookies (stored in SQLite meta `dtekCookie`).
  *
  * Source of truth: SQLite (SQLITE_PATH, default data/map-yasno.db)
  */
 
 import { randomBytes } from 'node:crypto'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { getDb, loadStateFromDb, saveStateToDb, setMetaJson } from '../lib/db/index.ts'
+import { getDb, getDtekCookie, loadStateFromDb, saveStateToDb, setMetaJson } from '../lib/db/index.ts'
 import { loadProjectEnvSync } from '../lib/env.ts'
 import { resolveSqlitePath } from '../lib/paths.ts'
 import { dtekHttpsRequest } from './dtek-http.js'
@@ -61,7 +61,6 @@ const HTTP_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
 /** Forces getHomeNum to include full fact/preset payloads. */
 const FORCE_UPDATE_FACT = '01.01.2000 00:00'
-const COOKIE_FILE = path.join(ROOT, 'config', 'dtek.cookies')
 
 function parseCookieHeader(raw) {
   /** @type {Map<string, string>} */
@@ -76,21 +75,11 @@ function parseCookieHeader(raw) {
   return jar
 }
 
-/** Cookie header from env or config/dtek.cookies (browser DevTools → Network → Cookie). */
+/** Cookie header from SQLite meta (admin / dump:cookies). */
 async function loadBrowserCookieHeader() {
-  const fromEnv = String(process.env.DTEK_COOKIE || '').trim()
-  if (fromEnv) return { source: 'DTEK_COOKIE', header: fromEnv }
-  try {
-    const lines = (await readFile(COOKIE_FILE, 'utf8'))
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter((line) => line && !line.startsWith('#'))
-    const header = lines.join('; ').trim()
-    if (header) return { source: path.relative(ROOT, COOKIE_FILE), header }
-  } catch {
-    // optional
-  }
-  return null
+  const header = getDtekCookie(getDb(resolveSqlitePath())).trim()
+  if (!header) return null
+  return { source: 'sqlite:meta.dtekCookie', header }
 }
 
 function isBlockedError(error) {
@@ -144,13 +133,21 @@ function sleep(ms) {
 }
 
 let statusActive = false
+let lastProgressLogAt = 0
 
 function writeStatus(line) {
-  if (!process.stdout.isTTY) return
-  const cols = Math.max(40, (process.stdout.columns || 120) - 1)
-  const text = line.length > cols ? `${line.slice(0, cols - 1)}…` : line
-  process.stdout.write(`\r\x1b[K${text}`)
-  statusActive = true
+  if (process.stdout.isTTY) {
+    const cols = Math.max(40, (process.stdout.columns || 120) - 1)
+    const text = line.length > cols ? `${line.slice(0, cols - 1)}…` : line
+    process.stdout.write(`\r\x1b[K${text}`)
+    statusActive = true
+    return
+  }
+  // Piped (admin jobs): emit progress for the parent to store in job_runs.message.
+  const now = Date.now()
+  if (now - lastProgressLogAt < 2000) return
+  lastProgressLogAt = now
+  console.log(`PROGRESS ${line}`)
 }
 
 function clearStatus() {
@@ -790,6 +787,25 @@ async function openSession(delayMs, stats, { scheduleOnly = false } = {}) {
   return { session, assigned }
 }
 
+/** CSRF + getStreets only (no schedule probe). For admin city search on empty DB. */
+export async function fetchDtekStreetBook({ delayMs = 200 } = {}) {
+  const stats = { requests: 0, streetQueries: 0, errors: 0 }
+  const session = new HttpSession(delayMs, stats)
+  try {
+    await session.start()
+    await session.warmup()
+    await session.bootstrapCsrf()
+    const streetsRes = await session.post('getStreets', [])
+    const streets = streetsRes.streets
+    if (!streets || typeof streets !== 'object') {
+      throw new Error('http: getStreets returned no street book')
+    }
+    return streets
+  } finally {
+    await session.close()
+  }
+}
+
 function rememberPage(state, assigned) {
   const streets = assigned.streets
   if (!streets || typeof streets !== 'object') {
@@ -1181,7 +1197,12 @@ async function main() {
 
 }
 
-main().catch((error) => {
-  console.error(error)
-  process.exit(1)
-})
+const isDirectRun =
+  Boolean(process.argv[1]) && path.resolve(fileURLToPath(import.meta.url)) === path.resolve(process.argv[1])
+
+if (isDirectRun) {
+  main().catch((error) => {
+    console.error(error)
+    process.exit(1)
+  })
+}

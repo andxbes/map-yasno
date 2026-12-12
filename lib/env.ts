@@ -34,6 +34,36 @@ export function loadProjectEnvSync() {
   return null
 }
 
+/** Read one key from `.env.local` (file wins; ignores stale process.env). */
+export function readEnvLocalKey(key) {
+  if (!existsSync(ENV_LOCAL_PATH)) return ''
+  const text = readFileSync(ENV_LOCAL_PATH, 'utf8')
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (!trimmed || trimmed.startsWith('#')) continue
+    const eq = trimmed.indexOf('=')
+    if (eq <= 0) continue
+    if (trimmed.slice(0, eq).trim() !== key) continue
+    let value = trimmed.slice(eq + 1).trim()
+    if (
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"))
+    ) {
+      value = value.slice(1, -1)
+    }
+    return value
+  }
+  return ''
+}
+
+/** Force-refresh process.env[key] from `.env.local` (after dump:cookies etc.). */
+export function syncEnvLocalKey(key) {
+  const value = readEnvLocalKey(key)
+  if (value) process.env[key] = value
+  else delete process.env[key]
+  return value
+}
+
 /**
  * Upsert KEY=value in .env.local (creates file if missing).
  * Preserves other lines and comments.

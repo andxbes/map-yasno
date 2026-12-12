@@ -1,8 +1,9 @@
 // @ts-nocheck
-import 'server-only'
+// No `server-only` here — dump/build scripts import this via tsx.
 import Database from 'better-sqlite3'
 import { existsSync, mkdirSync } from 'node:fs'
 import path from 'node:path'
+import { readEnvLocalKey } from '../env'
 import { resolveSqlitePath } from '../paths'
 import { applySchema } from './schema'
 
@@ -68,6 +69,42 @@ export function getMetaJson(db, key, fallback = null) {
 
 export function setMetaJson(db, key, value) {
   setMeta(db, key, JSON.stringify(value))
+}
+
+const DTEK_COOKIE_META = 'dtekCookie'
+
+/**
+ * DTEK Imperva/Yii cookie header — source of truth is SQLite meta.
+ * One-time migrate from legacy `.env.local` / process.env if DB empty.
+ */
+export function getDtekCookie(db = getDb()) {
+  const existing = String(getMeta(db, DTEK_COOKIE_META) || '').trim()
+  if (existing) return existing
+  const fromFile = String(readEnvLocalKey('DTEK_COOKIE') || '').trim()
+  const fromEnv = String(process.env.DTEK_COOKIE || '').trim()
+  const legacy = fromFile || fromEnv
+  if (legacy) {
+    setDtekCookie(legacy, db)
+    return legacy
+  }
+  return ''
+}
+
+export function setDtekCookie(header, db = getDb()) {
+  const value = String(header || '').trim()
+  setMeta(db, DTEK_COOKIE_META, value)
+  setMeta(db, 'dtekCookieUpdatedAt', value ? new Date().toISOString() : '')
+  return value
+}
+
+export function getDtekCookieInfo(db = getDb()) {
+  const cookie = getDtekCookie(db)
+  return {
+    hasCookie: Boolean(cookie),
+    length: cookie.length,
+    updatedAt: getMeta(db, 'dtekCookieUpdatedAt') || null,
+    store: 'sqlite',
+  }
 }
 
 /** Load dump-compatible in-memory state from SQLite. */
@@ -316,6 +353,26 @@ export function searchDtekCities(query, limit = 40, db = getDb()) {
   return cities.filter((city) => norm(city).includes(needle)).slice(0, limit)
 }
 
+export function countDtekCities(db = getDb()) {
+  return (
+    db.prepare('SELECT COUNT(DISTINCT city) AS c FROM streets_by_city').get()?.c || 0
+  )
+}
+
+/** Replace street book only (does not wipe houses / schedule). */
+export function replaceStreetsByCity(streetsByCity, db = getDb()) {
+  const insertStreet = db.prepare(
+    'INSERT INTO streets_by_city (city, street) VALUES (?, ?)',
+  )
+  const tx = db.transaction((book) => {
+    db.prepare('DELETE FROM streets_by_city').run()
+    for (const [city, streets] of Object.entries(book || {})) {
+      for (const street of streets || []) insertStreet.run(city, street)
+    }
+  })
+  tx(streetsByCity)
+}
+
 export function getScheduler(db = getDb()) {
   return (
     db.prepare('SELECT * FROM scheduler WHERE id = 1').get() || {
@@ -375,6 +432,15 @@ export function finishJobRun(id, { status, message, logText }, db = getDb()) {
     `UPDATE job_runs SET status = ?, finished_at = ?, message = ?, log_text = ?
      WHERE id = ?`,
   ).run(status, new Date().toISOString(), message || null, logText || null, id)
+}
+
+/** Live progress line while a job is still running. */
+export function patchJobRun(id, { message } = {}, db = getDb()) {
+  if (message == null) return
+  db.prepare(`UPDATE job_runs SET message = ? WHERE id = ? AND finished_at IS NULL`).run(
+    String(message).slice(0, 500),
+    id,
+  )
 }
 
 export function listJobRuns(limit = 20, db = getDb()) {

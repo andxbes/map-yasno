@@ -17,6 +17,9 @@ export async function GET() {
       },
     })
   } catch {
-    return NextResponse.json({ error: 'map.json missing — run map:build' }, { status: 404 })
+    return NextResponse.json(
+      { error: 'map.json missing — use /admin → Побудувати карту' },
+      { status: 404 },
+    )
   }
 }

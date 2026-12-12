@@ -1,8 +1,8 @@
 // @ts-nocheck
 /**
  * Settlements registry in SQLite (not config/places.json).
+ * Shared by Next API and CLI scripts (no `server-only`).
  */
-import 'server-only'
 import { getDb } from './db/index'
 import { resolveSqlitePath } from './paths'
 

@@ -1,10 +1,19 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import { formatInTimeZone, DEFAULT_APP_TZ } from '@/lib/format-time'
+
+type CookieInfo = {
+  hasCookie: boolean
+  length: number
+  updatedAt?: string | null
+  store?: string
+}
 
 export default function AdminCookiesPage() {
   const [auth, setAuth] = useState<boolean | null>(null)
-  const [info, setInfo] = useState<{ hasCookie: boolean; length: number } | null>(null)
+  const [info, setInfo] = useState<CookieInfo | null>(null)
+  const [timeZone, setTimeZone] = useState(DEFAULT_APP_TZ)
   const [cookie, setCookie] = useState('')
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
@@ -12,6 +21,7 @@ export default function AdminCookiesPage() {
   async function refresh() {
     const status = await fetch('/api/admin/status', { cache: 'no-store' }).then((r) => r.json())
     setAuth(Boolean(status.authenticated))
+    if (status.timeZone) setTimeZone(status.timeZone)
     if (!status.authenticated) return
     const data = await fetch('/api/admin/cookies', { cache: 'no-store' }).then((r) => r.json())
     setInfo(data)
@@ -32,7 +42,7 @@ export default function AdminCookiesPage() {
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data.error || 'save failed')
-      setMessage('Збережено в .env.local')
+      setMessage('Збережено в SQLite')
       setCookie('')
       await refresh()
     } catch (error) {
@@ -49,7 +59,7 @@ export default function AdminCookiesPage() {
       const res = await fetch('/api/admin/jobs/cookies', { method: 'POST' })
       const data = await res.json()
       if (!res.ok) throw new Error(data.error || 'failed')
-      setMessage('Куки оновлено через dump:cookies')
+      setMessage('Куки оновлено через dump:cookies → SQLite')
       await refresh()
     } catch (error) {
       setMessage((error as Error).message)
@@ -71,11 +81,16 @@ export default function AdminCookiesPage() {
     <div className="space-y-4">
       <h2 className="m-0 text-lg font-semibold">Куки ДТЕК</h2>
       <p className="m-0 text-sm text-muted">
-        `DTEK_COOKIE` у `.env.local`. Якщо Node ловить Imperva 403 — вставте Cookie з Chrome або запустіть
-        оновлення через CDP.
+        Зберігаються в SQLite (<code>meta.dtekCookie</code>), не в <code>.env.local</code>. При старті
+        кук немає — вставте з Chrome або оновіть через CDP. Якщо Node ловить Imperva 403 — потрібна
+        свіжа сесія з браузера.
       </p>
       <div className="rounded-xl border border-line bg-panel p-4 text-sm">
-        Статус: {info?.hasCookie ? `є (${info.length} символів)` : 'немає'}
+        Статус:{' '}
+        {info?.hasCookie
+          ? `є (${info.length} символів${info.updatedAt ? ` · ${formatInTimeZone(info.updatedAt, timeZone)}` : ''})`
+          : 'немає'}
+        {info?.store ? ` · ${info.store}` : ''}
       </div>
       <textarea
         className="min-h-40 w-full rounded-xl border border-line bg-white p-3 font-mono text-xs"

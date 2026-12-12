@@ -44,7 +44,7 @@ git clone https://github.com/andxbes/map-yasno.git
 cd map-yasno
 
 npm i 
-cp .env.example .env.local   # ADMIN_PASSWORD, SQLITE_PATH, DTEK_COOKIE, …
+cp .env.example .env.local   # ADMIN_PASSWORD, SQLITE_PATH, APP_TZ, …
 nano .env.local
 npm run db:import            # якщо ще немає SQLite
 npm run map:build

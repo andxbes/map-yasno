@@ -1,6 +1,11 @@
 import { NextResponse } from 'next/server'
 import { isAdminRequest } from '../../../../../lib/admin-auth'
-import { getDb, searchDtekCities } from '../../../../../lib/db/index'
+import {
+  countDtekCities,
+  getDb,
+  replaceStreetsByCity,
+  searchDtekCities,
+} from '../../../../../lib/db/index'
 import { loadProjectEnvSync } from '../../../../../lib/env'
 import { resolveSqlitePath } from '../../../../../lib/paths'
 
@@ -13,7 +18,30 @@ export async function GET(request: Request) {
   if (!isAdminRequest(request)) {
     return NextResponse.json({ error: 'unauthorized' }, { status: 401 })
   }
-  const q = new URL(request.url).searchParams.get('q') || ''
-  const cities = searchDtekCities(q, 50, getDb(resolveSqlitePath()))
-  return NextResponse.json({ cities })
+  const url = new URL(request.url)
+  const q = url.searchParams.get('q') || ''
+  const forceLive = url.searchParams.get('live') === '1'
+  const db = getDb(resolveSqlitePath())
+
+  let cities = searchDtekCities(q, 50, db)
+  let source: 'sqlite' | 'dtek' | 'error' = 'sqlite'
+
+  if (forceLive || (!cities.length && countDtekCities(db) === 0)) {
+    try {
+      const { fetchDtekStreetBook } = await import('../../../../../scripts/dump-dtek.js')
+      const streets = await fetchDtekStreetBook()
+      replaceStreetsByCity(streets, db)
+      cities = searchDtekCities(q, 50, db)
+      source = 'dtek'
+    } catch (error) {
+      source = 'error'
+      return NextResponse.json({
+        cities,
+        source,
+        error: (error as Error).message || 'dtek fetch failed',
+      })
+    }
+  }
+
+  return NextResponse.json({ cities, source })
 }

@@ -14,15 +14,13 @@ export async function POST(request: Request) {
   }
   const body = await request.json().catch(() => ({}))
   try {
-    // fire-and-forget long job but await start validation
-    const result = await runScheduleRefresh({
-      reason: 'admin',
-      forceBuild: Boolean(body.forceBuild),
-    })
+    const forceBuild = Boolean(body.forceBuild)
+    void runScheduleRefresh({ reason: 'admin', forceBuild }).catch(() => {})
     return NextResponse.json({
-      ...result,
       ok: true,
-      message: result.changed ? 'Графік оновлено' : 'Графік без змін (build за потреби)',
+      message: forceBuild
+        ? 'Оновлення графіка + map:build запущено'
+        : 'Оновлення графіка запущено',
     })
   } catch (error) {
     const status = Number((error as { status?: number }).status) || 500

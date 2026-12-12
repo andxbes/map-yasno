@@ -19,9 +19,25 @@ export default function AdminPlacesPage() {
   const [dtekHits, setDtekHits] = useState<string[]>([])
   const [osmHits, setOsmHits] = useState<Array<Record<string, unknown>>>([])
   const [selectedDtek, setSelectedDtek] = useState<string[]>([])
+  const [manualDtek, setManualDtek] = useState('')
   const [draft, setDraft] = useState<Partial<Place> | null>(null)
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
+  const [searching, setSearching] = useState(false)
+
+  function addDtekName(raw: string) {
+    const name = String(raw || '').trim()
+    if (!name) return
+    setSelectedDtek((prev) => (prev.includes(name) ? prev : [...prev, name]))
+    setManualDtek('')
+  }
+
+  function resolveDtekCities() {
+    const fromManual = String(manualDtek || '').trim()
+    const list = [...selectedDtek]
+    if (fromManual && !list.includes(fromManual)) list.push(fromManual)
+    return list
+  }
 
   async function refresh() {
     const status = await fetch('/api/admin/status', { cache: 'no-store' }).then((r) => r.json())
@@ -37,12 +53,22 @@ export default function AdminPlacesPage() {
 
   async function search() {
     setMessage('')
-    const [dtek, osm] = await Promise.all([
-      fetch(`/api/admin/places/search-dtek?q=${encodeURIComponent(query)}`).then((r) => r.json()),
-      fetch(`/api/admin/places/nominatim?q=${encodeURIComponent(query)}`).then((r) => r.json()),
-    ])
-    setDtekHits(dtek.cities || [])
-    setOsmHits(osm.results || [])
+    setSearching(true)
+    try {
+      const [dtek, osm] = await Promise.all([
+        fetch(`/api/admin/places/search-dtek?q=${encodeURIComponent(query)}`).then((r) => r.json()),
+        fetch(`/api/admin/places/nominatim?q=${encodeURIComponent(query)}`).then((r) => r.json()),
+      ])
+      setDtekHits(dtek.cities || [])
+      setOsmHits(osm.results || [])
+      if (dtek.source === 'dtek') {
+        setMessage(`Довідник ДТЕК підтягнуто з сайту (${(dtek.cities || []).length} збіг(ів) за запитом)`)
+      } else if (dtek.source === 'error') {
+        setMessage(`ДТЕК live: ${dtek.error || 'помилка'} — введіть назву вручну або перевірте куки`)
+      }
+    } finally {
+      setSearching(false)
+    }
   }
 
   function pickOsm(row: Record<string, unknown>) {
@@ -62,8 +88,11 @@ export default function AdminPlacesPage() {
     setBusy(true)
     setMessage('')
     try {
-      const place = { ...draft, dtekCities: selectedDtek.length ? selectedDtek : draft.dtekCities || [] }
-      if (!place.dtekCities?.length) throw new Error('оберіть хоча б одну назву ДТЕК')
+      const dtekCities = resolveDtekCities()
+      const place = { ...draft, dtekCities: dtekCities.length ? dtekCities : draft.dtekCities || [] }
+      if (!place.dtekCities?.length) {
+        throw new Error('оберіть хоча б одну назву ДТЕК (чекбокс або «Додати назву»)')
+      }
       const res = await fetch('/api/admin/places', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -80,6 +109,7 @@ export default function AdminPlacesPage() {
       )
       setDraft(null)
       setSelectedDtek([])
+      setManualDtek('')
       await refresh()
     } catch (error) {
       setMessage((error as Error).message)
@@ -111,8 +141,10 @@ export default function AdminPlacesPage() {
       <div>
         <h2 className="m-0 text-lg font-semibold">Населені пункти</h2>
         <p className="mt-1 text-sm text-muted">
-          Майстер: пошук точних імен у довіднику ДТЕК + Nominatim (areaId або bbox). Апострофи
-          `'`/`’` і пари `смт`/`с-ще` часто обидва потрібні.
+          Майстер: Nominatim (areaId/bbox) + точна назва ДТЕК як на сайті (напр.{' '}
+          <code>м. Кам&apos;янське</code>). Пошук ДТЕК дивиться в SQLite — на порожній БД
+          довідник ще порожній, тож перші НП вводьте вручну. Апострофи <code>&apos;</code>/
+          <code>’</code> і пари <code>смт</code>/<code>с-ще</code> часто обидва потрібні.
         </p>
       </div>
 
@@ -128,34 +160,63 @@ export default function AdminPlacesPage() {
           <button
             type="button"
             className="rounded-lg bg-ink px-3 py-2 text-sm font-semibold text-white"
+            disabled={searching}
             onClick={search}
           >
-            Шукати
+            {searching ? 'Шукаю…' : 'Шукати'}
           </button>
         </div>
 
         <div className="grid gap-4 md:grid-cols-2">
           <div>
-            <p className="mb-2 text-sm font-medium">ДТЕК (чекбокси)</p>
+            <p className="mb-2 text-sm font-medium">ДТЕК</p>
+            <div className="mb-2 flex flex-wrap gap-2">
+              <input
+                value={manualDtek}
+                onChange={(e) => setManualDtek(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    addDtekName(manualDtek)
+                  }
+                }}
+                className="min-w-[12rem] flex-1 rounded-lg border border-line bg-white px-3 py-2 text-sm"
+                placeholder="м. Кам'янське"
+              />
+              <button
+                type="button"
+                className="rounded-lg border border-line px-3 py-2 text-sm font-semibold"
+                onClick={() => addDtekName(manualDtek)}
+              >
+                Додати назву
+              </button>
+            </div>
             <div className="max-h-48 space-y-1 overflow-auto rounded-lg border border-line bg-white p-2 text-sm">
-              {dtekHits.map((name) => {
-                const on = selectedDtek.includes(name)
-                return (
+              {selectedDtek.map((name) => (
+                <label key={`sel-${name}`} className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked
+                    onChange={() => setSelectedDtek((prev) => prev.filter((n) => n !== name))}
+                  />
+                  <span>{name}</span>
+                </label>
+              ))}
+              {dtekHits
+                .filter((name) => !selectedDtek.includes(name))
+                .map((name) => (
                   <label key={name} className="flex items-center gap-2">
-                    <input
-                      type="checkbox"
-                      checked={on}
-                      onChange={() =>
-                        setSelectedDtek((prev) =>
-                          on ? prev.filter((n) => n !== name) : [...prev, name],
-                        )
-                      }
-                    />
+                    <input type="checkbox" checked={false} onChange={() => addDtekName(name)} />
                     <span>{name}</span>
                   </label>
-                )
-              })}
-              {!dtekHits.length && <p className="m-0 text-muted">Немає збігів у SQLite довіднику</p>}
+                ))}
+              {!dtekHits.length && !selectedDtek.length && (
+                <p className="m-0 text-muted">
+                  {searching
+                    ? 'Тягнемо довідник ДТЕК (getStreets)…'
+                    : 'Немає збігів — натисніть «Шукати» (на порожній БД підтягне з ДТЕК за куками) або введіть назву вручну.'}
+                </p>
+              )}
             </div>
           </div>
           <div>
@@ -189,7 +250,7 @@ export default function AdminPlacesPage() {
                 ? `areaId ${draft.osm.areaId}`
                 : `bbox ${JSON.stringify(draft.osm?.bbox)}`}
             </p>
-            <p className="m-0">ДТЕК: {(selectedDtek.length ? selectedDtek : draft.dtekCities || []).join(', ') || '—'}</p>
+            <p className="m-0">ДТЕК: {resolveDtekCities().join(', ') || '—'}</p>
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"

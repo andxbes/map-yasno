@@ -29,7 +29,7 @@ SQLite створюється порожньою при першому стар�
 
 ## Стек
 
-- **Next.js** (App Router) — UI карти, API, адмінка, авто-poll розкладу (старт з root layout)
+- **Next.js** (App Router) — UI карти, API, адмінка, авто-poll розкладу (старт з root layout). На Node 24+ `npm run build` чистить webpack-кеш (інакше буває `WasmHash … length`)
 - **React + Tailwind CSS** — стилі лише класами Tailwind (+ CSS MapLibre)
 - **SQLite** (`better-sqlite3`) — усе, що тягнемо з ДТЕК: адреси→групи, графіки, довідник вулиць, кеш live-аварій, places, job/scheduler/lockout
 - Артефакти `map:build` (`data/map.json`, `data/places/*.json`, OSM-кеші) лишаються **файлами**
@@ -76,19 +76,19 @@ SQLite створюється порожньою при першому стар�
 ## Адмінка (`/admin`)
 
 - Пароль: `ADMIN_PASSWORD`. Після **5** невдалих спроб з IP — блок **10 хвилин**.
-- Дашборд: наступне авто-оновлення, ручний refresh графіка, redo груп по вибраних НП, історія jobs, **завантажити SQLite**.
-- `/admin/cookies` — статус / ручна вставка / `dump:cookies`.
-- `/admin/places` — список, enable/disable, майстер додавання.
+- Дашборд: авто-оновлення графіка; після **дампу груп** і після **зміни розкладу** завжди йде `map:build` (якщо графік `unchanged` — build пропускається). Кнопка «Побудувати карту» — ручний повний rebuild; redo / «Зберегти + дамп» не затирають інші НП у `map.json`.
+- `/admin/cookies` — статус / ручна вставка / `dump:cookies`. Куки в SQLite (`meta.dtekCookie`); при старті можуть бути порожні. Legacy `DTEK_COOKIE` з `.env.local` один раз мігрує в БД.
+- `/admin/places` — список, enable/disable, майстер додавання. Пошук ДТЕК читає SQLite; якщо довідник порожній — один live `getStreets` (потрібні куки) і кешує міста в БД. Ручний ввід назви теж є.
 
-Авто-poll розкладу (як раніше): увімкнений при старті Next-сервера, інтервал `SCHEDULE_INTERVAL_MS` (default 1h), вимкнути `SCHEDULE_CRON=0`. Час наступного тіка видно в адмінці.
+Авто-poll розкладу (як раніше): увімкнений при старті Next-сервера, інтервал `SCHEDULE_INTERVAL_MS` (default 1h), вимкнути `SCHEDULE_CRON=0`. Годинник в адмінці: `APP_TZ` (IANA, default `Europe/Kyiv`; на боксі в UTC постав `APP_TZ=UTC`). Слоти на карті лишаються за київським часом.
 
 ---
 
 ## UI карти
 
-- React + MapLibre; селект НП, «Де є світло», горизонт часу (Київ), групи, пошук адреси, mobile dock.
+- React + MapLibre; селект НП, «Де є світло», горизонт часу (Київ), групи, пошук адреси, mobile dock. Карта/`html,body` на `100dvh` без розтягування сторінки — список груп скролиться в сайдбарі.
 - Якщо в даних є день після `today` — перемикач **Сьогодні / Завтра**.
-- Клік по об’єкту → попап + live `/api/street-outages` (кеш у SQLite).
+- Клік по будинку/вулиці → попап (графік групи) + live `/api/street-outages`: чіпи аварійних/уточнень на вулиці, підсвітка цих будинків на карті (клік по чіпу → flyTo).
 - Дані: `/api/city`, `/api/places/[id]`, `/api/schedule-meta`.
 
 ---
@@ -108,7 +108,7 @@ SQLite створюється порожньою при першому стар�
 
 | Зберігання | Призначення |
 |-------------|-------------|
-| SQLite | houses, schedule_slots, streets_by_city, done_streets, street_outage_cache, places, jobs, scheduler, admin_lockout, meta (fetchStatus, …) |
+| SQLite | houses, schedule_slots, streets_by_city, done_streets, street_outage_cache, places, jobs, scheduler, admin_lockout, meta (`dtekCookie`, fetchStatus, …) |
 | `data/map.json` | маніфест UI (groups, today/tomorrow, places index) |
 | `data/places/{id}.json` | геометрія одного НП |
 | `data/osm-*.json` | кеш Overpass |
@@ -125,7 +125,7 @@ SQLite створюється порожньою при першому стар�
 | `HOST` | на чому слухати: `127.0.0.1` або `0.0.0.0` |
 | `PUBLIC_HOST` | адреса в браузері: localhost / домен / публічний IP (для лога URL) |
 | `PUBLIC_PORT` | зовнішній порт, якщо NAT ≠ `PORT` |
-| `ADMIN_PASSWORD`, `SQLITE_PATH`, `DTEK_COOKIE`, … | адмін, БД, ДТЕК |
+| `ADMIN_PASSWORD`, `SQLITE_PATH`, `APP_TZ`, … | адмін, БД, годинник UI (куки ДТЕК — у SQLite) |
 
 Приклад прод за NAT: `PORT=4173`, `HOST=0.0.0.0`, `PUBLIC_HOST=93.x.x.x`, `PUBLIC_PORT=1234` → в логу `http://93.x.x.x:1234`.
 

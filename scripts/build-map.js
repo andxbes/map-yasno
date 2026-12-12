@@ -24,6 +24,12 @@ import {
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 loadProjectEnvSync()
+
+/** Lines picked up by admin jobs as live progress. */
+function progress(line) {
+  console.log(`PROGRESS ${line}`)
+}
+
 const OVERPASS_ENDPOINTS = [
   'https://lz4.overpass-api.de/api/interpreter',
   'https://z.overpass-api.de/api/interpreter',
@@ -402,8 +408,8 @@ async function ensureOsmFiles(place) {
   }
 
   const download = async (kind, query) => {
-    console.log(
-      `osm: downloading ${place.label} ${kind} → ${path.relative(ROOT, kind === 'buildings' ? buildingsPath : streetsPath)}`,
+    progress(
+      `osm: ${place.label} · downloading ${kind}`,
     )
     try {
       const { parsed, host } = await fetchOverpass(query, { allowEmpty: true })
@@ -422,7 +428,7 @@ async function ensureOsmFiles(place) {
   let streetsOsm = null
 
   if (needBuildings && needStreets) {
-    console.log(`osm: combined buildings+streets for ${place.label}`)
+    progress(`osm: ${place.label} · Overpass buildings+streets`)
     try {
       const { parsed, host } = await fetchOverpass(combinedOsmQuery(place), { allowEmpty: true })
       const split = splitOsmElements(parsed.elements)
@@ -980,6 +986,17 @@ function mergeOnMap(target, source) {
   }
 }
 
+/** Rebuild onMap counters from already-written place chunk features. */
+function onMapFromFeatures(features) {
+  const onMap = new Map()
+  for (const feature of features || []) {
+    const group = feature?.properties?.group
+    if (!group) continue
+    onMap.set(group, (onMap.get(group) || 0) + 1)
+  }
+  return onMap
+}
+
 /** [west, south, east, north] from feature geometries; null if empty. */
 function bboxFromFeatures(features) {
   let west = Infinity
@@ -1080,7 +1097,10 @@ async function main() {
 
   /** @type {Map<string, { elements?: unknown[] }>} */
   const streetsOsmByPlaceId = new Map()
+  let osmStep = 0
   for (const place of activePlaces) {
+    osmStep += 1
+    progress(`map ${osmStep}/${activePlaces.length} · OSM ${place.label}`)
     const ensured = await ensureOsmFiles(place)
     streetsOsmByPlaceId.set(place.id, {
       buildingsPath: ensured.buildingsPath,
@@ -1094,7 +1114,10 @@ async function main() {
     new Map([...streetsOsmByPlaceId].map(([id, pack]) => [id, pack.streetsOsm])),
   )
 
+  let joinStep = 0
   for (const place of activePlaces) {
+    joinStep += 1
+    progress(`map ${joinStep}/${activePlaces.length} · join ${place.label}`)
     const citySet = new Set(place.dtekCities)
     const addresses = allAddresses.filter((row) => citySet.has(row.city))
     const streetPool = streetAddressesForPlace(place, activePlaces, allAddresses)
@@ -1131,7 +1154,7 @@ async function main() {
       center: place.center,
       zoom: place.zoom,
       bbox,
-      url: `/places/${place.id}.json`,
+      url: `/api/places/${place.id}`,
       dtekHouses: addresses.length,
       matchedBuildings: buildings.matchedAddresses,
       matchedStreets: streets.matchedStreets,
@@ -1148,6 +1171,55 @@ async function main() {
       `place ${place.id}: dtek=${addresses.length} buildings=${buildings.matchedAddresses}/${buildings.osmWithAddress} feats=${buildings.features.length} streets=${streets.matchedStreets} segs=${streets.features.length}/${streets.osmNamed} splits=${streets.splitSegments || 0}`,
     )
   }
+  await mkdir(placesOutDir, { recursive: true })
+  for (const chunk of placeChunks) {
+    const placePath = path.join(placesOutDir, `${chunk.id}.json`)
+    await writeJsonAtomic(placePath, {
+      id: chunk.id,
+      type: 'FeatureCollection',
+      features: chunk.features,
+      streets: chunk.streets,
+    })
+    console.log(
+      `wrote ${path.relative(ROOT, placePath)} buildings=${chunk.features.length} streets=${chunk.streets.length}`,
+    )
+  }
+
+  // Partial --place= must not drop other settlements from the manifest.
+  const rebuiltIds = new Set(placeMeta.map((place) => place.id))
+  /** @type {typeof placeMeta} */
+  let finalPlaceMeta = [...placeMeta]
+  if (placeArg && (await pathExists(outPath))) {
+    try {
+      const prev = JSON.parse(await readFile(outPath, 'utf8'))
+      for (const place of prev.places || []) {
+        if (rebuiltIds.has(place.id)) continue
+        const chunkPath = path.join(placesOutDir, `${place.id}.json`)
+        if (!(await pathExists(chunkPath))) continue
+        finalPlaceMeta.push(place)
+        try {
+          const chunk = JSON.parse(await readFile(chunkPath, 'utf8'))
+          mergeOnMap(onMap, onMapFromFeatures([...(chunk.features || []), ...(chunk.streets || [])]))
+          osmWithAddress += Number(place.matchedBuildings || 0)
+          osmNamedStreets += Number(place.matchedStreets || 0)
+          matchedAddresses += Number(place.matchedAddresses || place.matchedBuildings || 0)
+          matchedStreets += Number(place.matchedStreets || 0)
+          buildingFeatures.push(...(chunk.features || []))
+          streetFeatures.push(...(chunk.streets || []))
+          dtekHouses += Number(place.dtekHouses || 0)
+        } catch {
+          // keep meta even if chunk unreadable
+        }
+      }
+      console.log(
+        `merge: kept ${finalPlaceMeta.length - placeMeta.length} existing place(s), rebuilt ${placeMeta.length}`,
+      )
+    } catch (error) {
+      console.warn(`merge: could not read previous manifest (${error.message})`)
+    }
+  }
+
+  progress(`map writing map.json · ${finalPlaceMeta.length} place(s)`)
 
   const schedule = dump.schedule || {}
   const today = schedule.today
@@ -1159,7 +1231,10 @@ async function main() {
   const houseCounts = new Map()
   for (const id of Object.keys(day)) houseCounts.set(id, 0)
   if (dayTomorrow) for (const id of Object.keys(dayTomorrow)) houseCounts.set(id, houseCounts.get(id) || 0)
-  const activeCitySet = new Set(activePlaces.flatMap((place) => place.dtekCities))
+  const manifestPlaces = getEnabledPlaces().filter((place) =>
+    finalPlaceMeta.some((row) => row.id === place.id),
+  )
+  const activeCitySet = new Set(manifestPlaces.flatMap((place) => place.dtekCities))
   for (const row of allAddresses) {
     if (!activeCitySet.has(row.city)) continue
     const ids = row.groups?.length ? row.groups : [row.group].filter(Boolean)
@@ -1190,31 +1265,21 @@ async function main() {
     }
   })
 
-  const defaultPlace = placeMeta.find((place) => place.id === 'kamianske') || placeMeta[0]
+  finalPlaceMeta = finalPlaceMeta.sort((a, b) => a.label.localeCompare(b.label, 'uk'))
+  const defaultPlace =
+    finalPlaceMeta.find((place) => place.id === 'kamyanske' || place.id === 'kamianske') ||
+    finalPlaceMeta[0]
 
-  await mkdir(placesOutDir, { recursive: true })
-  for (const chunk of placeChunks) {
-    const placePath = path.join(placesOutDir, `${chunk.id}.json`)
-    await writeJsonAtomic(placePath, {
-      id: chunk.id,
-      type: 'FeatureCollection',
-      features: chunk.features,
-      streets: chunk.streets,
-    })
-    console.log(
-      `wrote ${path.relative(ROOT, placePath)} buildings=${chunk.features.length} streets=${chunk.streets.length}`,
-    )
-  }
   await writeJsonAtomic(path.join(placesOutDir, 'index.json'), {
-    places: placeMeta,
+    places: finalPlaceMeta,
     defaultPlaceId: defaultPlace?.id || null,
   })
 
-  // Manifest for UI: schedule + groups + place index. Geometry lives in /places/{id}.json
+  // Manifest for UI: schedule + groups + place index. Geometry lives in /api/places/{id}.
   const payload = {
-    city: defaultPlace?.label || placeMeta.map((place) => place.label).join(', '),
+    city: defaultPlace?.label || finalPlaceMeta.map((place) => place.label).join(', '),
     defaultPlaceId: defaultPlace?.id || null,
-    places: placeMeta,
+    places: finalPlaceMeta,
     splitPlaces: true,
     today,
     tomorrow: hasTomorrow ? tomorrow : null,
@@ -1239,7 +1304,7 @@ async function main() {
   await writeJsonAtomic(outPath, payload)
 
   console.log(
-    `wrote ${outPath} (manifest) + ${placeChunks.length} place files; buildings=${buildingFeatures.length} streetSegs=${streetFeatures.length} matchedStreets=${matchedStreets} dtek=${dtekHouses}`,
+    `wrote ${outPath} (manifest) + ${placeChunks.length} rebuilt place file(s); places=${finalPlaceMeta.length} buildings=${buildingFeatures.length} streetSegs=${streetFeatures.length} matchedStreets=${matchedStreets} dtek=${dtekHouses}`,
   )
 }
 

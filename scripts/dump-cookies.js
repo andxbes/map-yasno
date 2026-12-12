@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Refresh DTEK_COOKIE in .env.local.
+ * Refresh DTEK cookies into SQLite meta (`dtekCookie`).
  *
  * 1) Try Node via node:https
  * 2) If WAF — spawn system Chrome, open shutdowns; solve captcha in that window.
@@ -17,8 +17,9 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import net from 'node:net'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { loadProjectEnvSync, upsertEnvLocal } from '../lib/env.ts'
-import { ENV_LOCAL_PATH } from '../lib/paths.ts'
+import { getDb, setDtekCookie } from '../lib/db/index.ts'
+import { loadProjectEnvSync } from '../lib/env.ts'
+import { resolveSqlitePath } from '../lib/paths.ts'
 import { dtekHttpsRequest } from './dtek-http.js'
 import { classifyDtekBlock, looksLikeGeoBlock, looksLikeWafBody } from './dtek-waf.js'
 
@@ -115,8 +116,9 @@ function listHasCsrf(cookies) {
 }
 
 function finishWrite(header, source, names) {
-  upsertEnvLocal('DTEK_COOKIE', header)
-  console.log(`wrote DTEK_COOKIE → ${ENV_LOCAL_PATH} (via ${source})`)
+  const dbPath = resolveSqlitePath()
+  setDtekCookie(header, getDb(dbPath))
+  console.log(`wrote dtekCookie → sqlite ${dbPath} (via ${source})`)
   console.log(`cookies: ${names}`)
   console.log('next: npm run dump:schedule')
 }
@@ -560,7 +562,7 @@ async function tryBrowserCookies() {
 }
 
 async function main() {
-  console.log(`will write → ${ENV_LOCAL_PATH}`)
+  console.log(`will write → sqlite meta.dtekCookie (${resolveSqlitePath()})`)
 
   if (!FORCE_BROWSER) {
     const nodeResult = await tryNodeCookies()

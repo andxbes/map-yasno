@@ -17,11 +17,17 @@ html,
 body {
   height: 100%;
   margin: 0;
+  overflow: hidden;
 }
 
 body {
   color: var(--color-ink);
   background: var(--color-page);
+}
+
+/* MapLibre owns these nodes — only place for non-Tailwind-in-JSX chrome. */
+.maplibregl-popup {
+  @apply max-w-[min(92vw,320px)];
 }
 
 .maplibregl-popup-content {
