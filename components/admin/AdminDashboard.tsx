@@ -16,6 +16,14 @@ type Status = {
     activeJob?: { kind: string; progress?: string | null } | null
   }
   dumpProgress?: { done: number; total: number; houses: number; pct: number; label: string } | null
+  mapProgress?: {
+    done: number
+    total: number
+    pct: number
+    phase: string
+    label: string
+    waitingNetwork?: boolean
+  } | null
   jobProgress?: string | null
   meta?: { today?: string | null; updatedAt?: string | null }
   places?: { id: string; label: string }[]
@@ -198,7 +206,7 @@ export default function AdminDashboard() {
           </div>
         </dl>
 
-        {(status.dumpProgress || liveLine || scheduler.last_message) && (
+        {(status.dumpProgress || status.mapProgress || liveLine || scheduler.last_message) && (
           <div className="space-y-3 border-t border-line pt-4">
             {status.dumpProgress && (
               <div className="space-y-2">
@@ -224,6 +232,35 @@ export default function AdminDashboard() {
                 ) : (
                   <p className="m-0 text-xs text-muted">Вулиці по дампу закриті — чекаємо map:build / фініш.</p>
                 )}
+              </div>
+            )}
+            {status.mapProgress && (
+              <div className="space-y-2">
+                <div className="flex justify-between gap-2 text-sm">
+                  <span className="font-medium">
+                    Прогрес карти
+                    {status.mapProgress.phase === 'osm'
+                      ? ' · OSM'
+                      : status.mapProgress.phase === 'join'
+                        ? ' · join'
+                        : ''}
+                  </span>
+                  <span className="text-muted">
+                    {status.mapProgress.done}/{status.mapProgress.total} НП · {status.mapProgress.pct}%
+                  </span>
+                </div>
+                <div className="h-2 overflow-hidden rounded-full bg-line">
+                  <div
+                    className="h-full bg-ink transition-[width] duration-500"
+                    style={{ width: `${status.mapProgress.pct}%` }}
+                  />
+                </div>
+                {status.mapProgress.waitingNetwork ? (
+                  <p className="m-0 text-xs text-muted">
+                    Чекаємо відповідь Overpass — навантаження на CPU майже нульове, це нормально (до кількох
+                    хвилин на НП / ретраї).
+                  </p>
+                ) : null}
               </div>
             )}
             {liveLine && (

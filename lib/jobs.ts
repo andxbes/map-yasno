@@ -54,8 +54,9 @@ function runNodeScript(scriptRel, args = [], { onProgress } = {}) {
       for (const raw of text.split(/\r?\n/)) {
         const line = raw.trim()
         if (!line) continue
+        // Only structured progress — bare `osm: querying` used to wipe «map 3/9 · OSM …».
         if (line.startsWith('PROGRESS ')) onProgress(line.slice('PROGRESS '.length))
-        else if (/^(dtek[: ]|osm:|place |map )/.test(line)) onProgress(line)
+        else if (/^dtek[: ]/.test(line) || /^map \d+\//.test(line)) onProgress(line)
       }
     }
     const outBox = { value: '' }

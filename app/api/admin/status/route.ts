@@ -74,11 +74,32 @@ export async function GET(request: Request) {
       : null)
     || null
 
+  // «map 3/9 · OSM Кам'янське · запит Overpass …»
+  let mapProgress = null
+  if (live?.kind === 'map' && jobProgress) {
+    const match = String(jobProgress).match(/^map\s+(\d+)\s*\/\s*(\d+)\s*·\s*(.+)$/i)
+    if (match) {
+      const done = Number(match[1])
+      const total = Number(match[2])
+      const rest = match[3].trim()
+      const pct = total ? Math.min(100, Math.round((done / total) * 100)) : 0
+      mapProgress = {
+        done,
+        total,
+        pct,
+        phase: /^join\b/i.test(rest) ? 'join' : /OSM|Overpass|запит|пауза|retry|download/i.test(rest) ? 'osm' : 'map',
+        label: `${done}/${total} · ${rest}`,
+        waitingNetwork: /Overpass|запит|пауза|retry|чекаємо/i.test(rest),
+      }
+    }
+  }
+
   return NextResponse.json({
     authenticated: true,
     timeZone: resolveAppTimeZone(),
     scheduler,
     dumpProgress,
+    mapProgress,
     jobProgress,
     meta: {
       today: getMeta(db, 'today'),

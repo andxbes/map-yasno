@@ -25,9 +25,16 @@ import {
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 loadProjectEnvSync()
 
-/** Lines picked up by admin jobs as live progress. */
+/** Lines picked up by admin jobs as live progress (PROGRESS …). */
+let progressCtx = ''
 function progress(line) {
-  console.log(`PROGRESS ${line}`)
+  progressCtx = String(line || '').trim()
+  console.log(`PROGRESS ${progressCtx}`)
+}
+/** Keep place/step context while waiting on Overpass (CPU often ~0 — normal). */
+function progressDetail(detail) {
+  const bit = String(detail || '').trim()
+  progress(progressCtx ? `${progressCtx} · ${bit}` : bit)
 }
 
 const OVERPASS_ENDPOINTS = [
@@ -60,10 +67,11 @@ async function paceOverpass() {
   const gapWait = lastOverpassAt + OVERPASS_GAP_MS - now
   const wait = Math.max(coolWait, gapWait, 0)
   if (wait > 0) {
-    console.log(
-      `osm: pacing ${wait}ms (gap ${OVERPASS_GAP_MS}ms` +
-        (coolWait > 0 ? `, capacity cooldown` : '') +
-        `)`,
+    const sec = Math.round(wait / 1000)
+    progressDetail(
+      coolWait > 0
+        ? `пауза ${sec}с (Overpass capacity)`
+        : `пауза ${sec}с між запитами Overpass`,
     )
     await sleep(wait)
   }
@@ -135,10 +143,13 @@ async function fetchOverpass(query, { allowEmpty = false } = {}) {
     if (attempt > 0) {
       // 20s, 40s, 80s… capped at 3 min on top of capacity cooldown
       const delayMs = Math.min(180_000, 20_000 * 2 ** (attempt - 1))
-      console.log(`osm: retry ${attempt}/${OVERPASS_RETRIES - 1} via ${host} in ${Math.round(delayMs / 1000)}s`)
+      const sec = Math.round(delayMs / 1000)
+      progressDetail(
+        `retry ${attempt}/${OVERPASS_RETRIES - 1} → ${host} через ${sec}с (чекаємо мережу, CPU≈0 — ок)`,
+      )
       await sleep(delayMs)
     } else {
-      console.log(`osm: querying ${host}`)
+      progressDetail(`запит Overpass ${host} (до ~3 хв, CPU≈0 — нормально)`)
     }
     lastOverpassAt = Date.now()
     try {
@@ -408,9 +419,7 @@ async function ensureOsmFiles(place) {
   }
 
   const download = async (kind, query) => {
-    progress(
-      `osm: ${place.label} · downloading ${kind}`,
-    )
+    progressDetail(`download ${kind}`)
     try {
       const { parsed, host } = await fetchOverpass(query, { allowEmpty: true })
       return { elements: parsed.elements || [], host }
@@ -428,7 +437,7 @@ async function ensureOsmFiles(place) {
   let streetsOsm = null
 
   if (needBuildings && needStreets) {
-    progress(`osm: ${place.label} · Overpass buildings+streets`)
+    progressDetail('Overpass buildings+streets')
     try {
       const { parsed, host } = await fetchOverpass(combinedOsmQuery(place), { allowEmpty: true })
       const split = splitOsmElements(parsed.elements)
