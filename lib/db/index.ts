@@ -2,7 +2,6 @@
 // No `server-only` here — dump/build scripts import this via Node strip-types.
 import Database from 'better-sqlite3'
 import { existsSync, mkdirSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import path from 'node:path'
 import { readEnvLocalKey } from '@/lib/env'
 import { ROOT, resolveSqlitePath } from '@/lib/paths'
@@ -17,23 +16,13 @@ let cachedPath = null
  * Absolute path to the native addon.
  * better-sqlite3 has no prebuild for linux-arm (32-bit); Next's require-hook can
  * also break relative `build/Release/*.node` resolution — pass an absolute path.
+ * (Avoid createRequire(dynamic) — webpack warns / can break the server bundle.)
  */
 function resolveNativeBinding() {
-  const candidates = []
-  try {
-    const req = createRequire(path.join(ROOT, 'package.json'))
-    const pkgRoot = path.dirname(req.resolve('better-sqlite3/package.json'))
-    candidates.push(
-      path.join(pkgRoot, 'build/Release/better_sqlite3.node'),
-      path.join(pkgRoot, 'build/Debug/better_sqlite3.node'),
-    )
-  } catch {
-    // fall through to ROOT-relative
-  }
-  candidates.push(
+  const candidates = [
     path.join(ROOT, 'node_modules/better-sqlite3/build/Release/better_sqlite3.node'),
     path.join(ROOT, 'node_modules/better-sqlite3/build/Debug/better_sqlite3.node'),
-  )
+  ]
   for (const file of candidates) {
     if (existsSync(file)) return file
   }
