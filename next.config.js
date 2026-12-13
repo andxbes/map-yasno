@@ -2,11 +2,16 @@
 const nextConfig = {
   // Keep native module out of webpack bundles (instrumentation / RSC).
   serverExternalPackages: ['better-sqlite3'],
+  // Ensure the .node is traced for deploys (prebuilds skip linux-arm).
+  outputFileTracingIncludes: {
+    '/**/*': [
+      './node_modules/better-sqlite3/build/Release/*.node',
+      './node_modules/better-sqlite3/build/Debug/*.node',
+      './node_modules/better-sqlite3/prebuilds/*.node',
+    ],
+  },
   typescript: {
     ignoreBuildErrors: true,
-  },
-  eslint: {
-    ignoreDuringBuilds: true,
   },
   webpack: (config, { isServer }) => {
     // Node 24+/26: webpack WasmHash dies on corrupted FS cache (`data.length` of undefined).

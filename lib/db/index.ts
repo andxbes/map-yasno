@@ -1,16 +1,44 @@
 // @ts-nocheck
-// No `server-only` here — dump/build scripts import this via tsx.
+// No `server-only` here — dump/build scripts import this via Node strip-types.
 import Database from 'better-sqlite3'
 import { existsSync, mkdirSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import path from 'node:path'
 import { readEnvLocalKey } from '@/lib/env'
-import { resolveSqlitePath } from '@/lib/paths'
+import { ROOT, resolveSqlitePath } from '@/lib/paths'
 import { dtekCityMatchesQuery } from '@/lib/ua-search'
 import { applySchema } from './schema'
 
 /** @type {import('better-sqlite3').Database | null} */
 let cached = null
 let cachedPath = null
+
+/**
+ * Absolute path to the native addon.
+ * better-sqlite3 has no prebuild for linux-arm (32-bit); Next's require-hook can
+ * also break relative `build/Release/*.node` resolution — pass an absolute path.
+ */
+function resolveNativeBinding() {
+  const candidates = []
+  try {
+    const req = createRequire(path.join(ROOT, 'package.json'))
+    const pkgRoot = path.dirname(req.resolve('better-sqlite3/package.json'))
+    candidates.push(
+      path.join(pkgRoot, 'build/Release/better_sqlite3.node'),
+      path.join(pkgRoot, 'build/Debug/better_sqlite3.node'),
+    )
+  } catch {
+    // fall through to ROOT-relative
+  }
+  candidates.push(
+    path.join(ROOT, 'node_modules/better-sqlite3/build/Release/better_sqlite3.node'),
+    path.join(ROOT, 'node_modules/better-sqlite3/build/Debug/better_sqlite3.node'),
+  )
+  for (const file of candidates) {
+    if (existsSync(file)) return file
+  }
+  return undefined
+}
 
 export function getDb(dbPath = resolveSqlitePath()) {
   if (cached && cachedPath === dbPath) return cached
@@ -22,7 +50,8 @@ export function getDb(dbPath = resolveSqlitePath()) {
     }
   }
   mkdirSync(path.dirname(dbPath), { recursive: true })
-  const db = new Database(dbPath)
+  const nativeBinding = resolveNativeBinding()
+  const db = nativeBinding ? new Database(dbPath, { nativeBinding }) : new Database(dbPath)
   db.pragma('journal_mode = WAL')
   db.pragma('foreign_keys = ON')
   applySchema(db)

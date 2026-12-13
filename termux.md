@@ -65,7 +65,11 @@ npm run build
 cd ~/map-yasno
 rm -rf node_modules
 npm ci --omit=dev
-# better-sqlite3: apt install build-essential python3
+# better-sqlite3: prebuild для linux-arm (32-bit) НЕМАЄ — тільки node-gyp на боксі.
+apt install -y build-essential python3 libstdc++6 libatomic1
+npm_config_build_from_source=true npm rebuild better-sqlite3
+ls -la node_modules/better-sqlite3/build/Release/better_sqlite3.node
+node -e "require('better-sqlite3'); console.log('ok')"
 npm start
 ```
 
