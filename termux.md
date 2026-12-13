@@ -65,13 +65,14 @@ npm run build
 cd ~/map-yasno
 rm -rf node_modules
 npm ci --omit=dev
-# better-sqlite3: prebuild для linux-arm (32-bit) НЕМАЄ — тільки node-gyp на боксі.
+# better-sqlite3@12.6.2 (як situation-in-the-city). Prebuild linux-arm немає — node-gyp:
 apt install -y build-essential python3 libstdc++6 libatomic1
 npm_config_build_from_source=true npm rebuild better-sqlite3
 ls -la node_modules/better-sqlite3/build/Release/better_sqlite3.node
 node -e "require('better-sqlite3'); console.log('ok')"
 npm start
 ```
+
 
 Dump / `map:build` / `npm run build` — на ПК; на бокс — готові `data/` + `.next`.
 

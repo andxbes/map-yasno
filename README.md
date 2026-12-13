@@ -33,7 +33,7 @@ SQLite створюється порожньою при першому стар�
 
 - **Next.js** (App Router) — UI карти, API, адмінка, авто-poll розкладу (старт з root layout). На Node 24+ `npm run build` чистить webpack-кеш (інакше буває `WasmHash … length`)
 - **React + Tailwind CSS** — стилі лише класами Tailwind (+ CSS MapLibre)
-- **SQLite** (`better-sqlite3`) — усе, що тягнемо з ДТЕК: адреси→групи, графіки, довідник вулиць, кеш live-аварій, places, job/scheduler/lockout
+- **SQLite** (`better-sqlite3@12.6.2`, як у situation-in-the-city) — адреси→групи, графіки, довідник вулиць, кеш live-аварій, places, job/scheduler/lockout. На arm32 немає official prebuild — збирається node-gyp на приставці.
 - Артефакти `map:build` (`data/map.json`, `data/places/*.json`, OSM-кеші) лишаються **файлами**
 
 Шлях до БД: `SQLITE_PATH` у `.env.local` (default `data/map-yasno.db`). Бэкап з адмінки скачує саме цей файл.
