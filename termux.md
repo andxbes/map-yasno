@@ -43,14 +43,33 @@ nvm install 22
 git clone https://github.com/andxbes/map-yasno.git
 cd map-yasno
 
-npm i 
 cp .env.example .env.local   # ADMIN_PASSWORD, SQLITE_PATH, APP_TZ, …
 nano .env.local
-npm run db:import            # якщо ще немає SQLite
-npm run map:build
-npm run build
-# npm start &!
 ```
+
+### ARM32 / proot: не став `tsx` і не билд на приставці
+
+Раніше `tsx`→**esbuild** на 32-bit ARM під proot давав **SIGSEGV**. `tsx` прибрано: CLI через `node --experimental-strip-types` + alias-loader. На приставці все одно **не билдь** Next (SWC/native).
+
+**Билд на ПК (x64/arm64), на приставку — тільки прод:**
+
+```bash
+# === на ПК ===
+npm ci
+npm run build
+# скопіюй на приставку: .next/  package.json  package-lock.json  next.config.js
+# public/  app/  components/  lib/  scripts/  config/  data/  .env.local
+# (або rsync усього репо ПІСЛЯ build, без node_modules)
+
+# === на приставці (ubuntu proot) ===
+cd ~/map-yasno
+rm -rf node_modules
+npm ci --omit=dev
+# better-sqlite3: apt install build-essential python3
+npm start
+```
+
+Dump / `map:build` / `npm run build` — на ПК; на бокс — готові `data/` + `.next`.
 
 `nano ~/.termux/boot/start-sshd` 
 
@@ -72,11 +91,10 @@ proot-distro login ubuntu -- bash -c "
             sleep 30; \
         done && \
         echo 'git pull successful, continuing...' && \
-        npm i && \
-        npm run map:refresh && \
-        npm run build && \
+        npm ci --omit=dev && \
         npm start;
 "
+# На ARM32: .next і data/ підкладай з ПК (див. вище). Не npm run build / map:refresh на боксі.
 ```
 
 

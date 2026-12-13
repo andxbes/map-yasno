@@ -21,6 +21,8 @@ npm install
 npm run build && npm start   # або: npm run dev
 ```
 
+**ARM32 (TV-бокс / Termux proot):** Next-білд на ПК, на приставку `npm ci --omit=dev` + `.next` (див. [termux.md](termux.md)). CLI-скрипти — `node --experimental-strip-types` (без `tsx`/esbuild).
+
 SQLite створюється порожньою при першому старті. Міста / дамп / графік — з **`/admin`** (не імпорт старих JSON).
 
 Адмінка: `/admin` (пароль з `ADMIN_PASSWORD`).

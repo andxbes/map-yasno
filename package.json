@@ -4,16 +4,17 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "tsx scripts/next-with-env.js dev",
-    "build": "rm -rf .next/cache node_modules/.cache && next build",
-    "start": "tsx scripts/next-with-env.js start",
+    "dev": "node scripts/next-with-env.js dev",
+    "build": "rm -rf .next/cache node_modules/.cache && next build --webpack",
+    "start": "node scripts/next-with-env.js start",
     "map": "npm run start",
-    "dump:dtek": "tsx scripts/dump-dtek.js",
-    "dump:status": "tsx scripts/dump-dtek.js --phase=status",
-    "dump:schedule": "tsx scripts/dump-dtek.js --phase=schedule",
-    "dump:houses": "tsx scripts/dump-dtek.js --phase=houses --redo",
-    "dump:cookies": "tsx scripts/dump-cookies.js",
-    "map:build": "tsx scripts/build-map.js",
+    "node:ts": "node --experimental-strip-types --import ./scripts/ts-node.mjs",
+    "dump:dtek": "npm run node:ts -- scripts/dump-dtek.js",
+    "dump:status": "npm run node:ts -- scripts/dump-dtek.js --phase=status",
+    "dump:schedule": "npm run node:ts -- scripts/dump-dtek.js --phase=schedule",
+    "dump:houses": "npm run node:ts -- scripts/dump-dtek.js --phase=houses --redo",
+    "dump:cookies": "npm run node:ts -- scripts/dump-cookies.js",
+    "map:build": "npm run node:ts -- scripts/build-map.js",
     "map:refresh": "npm run dump:schedule && npm run map:build",
     "clean:data": "node scripts/clean-data.js"
   },
@@ -24,7 +25,7 @@
     "@vis.gl/react-maplibre": "^8.1.3",
     "better-sqlite3": "^13.2.0",
     "maplibre-gl": "^6.22.0",
-    "next": "^15.5.29",
+    "next": "^16.1.6",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "server-only": "^0.0.1"
@@ -37,7 +38,6 @@
     "@types/react-dom": "^19.3.0",
     "postcss": "^8.5.35",
     "tailwindcss": "^4.3.5",
-    "tsx": "^4.23.15",
     "typescript": "^5.9.3"
   },
   "allowScripts": {
