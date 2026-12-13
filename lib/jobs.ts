@@ -29,13 +29,22 @@ let activeJob = null
 
 function runNodeScript(scriptRel, args = [], { onProgress } = {}) {
   return new Promise((resolve, reject) => {
-    const tsxBin = path.join(ROOT, 'node_modules', '.bin', 'tsx')
-    // Scripts read cookies from SQLite; no DTEK_COOKIE env required.
-    const child = spawn(tsxBin, [path.join(ROOT, scriptRel), ...args], {
-      cwd: ROOT,
-      env: { ...process.env, SQLITE_PATH: resolveSqlitePath() },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    })
+    // Same runner as npm run node:ts (no tsx — arm32 / omit=dev).
+    const child = spawn(
+      process.execPath,
+      [
+        '--experimental-strip-types',
+        '--import',
+        path.join(ROOT, 'scripts/ts-node.mjs'),
+        path.join(ROOT, scriptRel),
+        ...args,
+      ],
+      {
+        cwd: ROOT,
+        env: { ...process.env, SQLITE_PATH: resolveSqlitePath() },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    )
     let out = ''
     let err = ''
     const consume = (chunk, into) => {

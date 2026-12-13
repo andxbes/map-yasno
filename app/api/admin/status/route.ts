@@ -3,7 +3,7 @@ import { checkLoginAllowed, clientIp, isAdminRequest } from '@/lib/admin-auth'
 import { getDb, getMeta, listJobRuns } from '@/lib/db/index'
 import { loadProjectEnvSync } from '@/lib/env'
 import { resolveAppTimeZone } from '@/lib/format-time'
-import { schedulerStatus } from '@/lib/jobs'
+import { getActiveJob, schedulerStatus } from '@/lib/jobs'
 import { resolveSqlitePath } from '@/lib/paths'
 import { listPlaces } from '@/lib/places-config'
 
@@ -25,10 +25,14 @@ export async function GET(request: Request) {
   const scheduler = schedulerStatus()
   const jobs = listJobRuns(15, db)
 
-  // Live street coverage for a running houses dump (works even without PROGRESS lines).
+  // Live street coverage only while THIS process actually runs a houses dump
+  // (imported DBs often still have stale job_runs.status=running).
   let dumpProgress = null
-  const running = jobs.find((j: { status: string; kind: string }) => j.status === 'running' && j.kind === 'houses')
-  if (running || scheduler.activeJob?.kind === 'houses') {
+  const liveHouses = getActiveJob()?.kind === 'houses'
+  const running = liveHouses
+    ? jobs.find((j: { status: string; kind: string }) => j.status === 'running' && j.kind === 'houses')
+    : null
+  if (liveHouses) {
     let placesJson: string[] = []
     try {
       const raw = running?.places_json
@@ -62,9 +66,12 @@ export async function GET(request: Request) {
     }
   }
 
-  const runningAny = jobs.find((j: { status: string }) => j.status === 'running')
-  const jobProgress = scheduler.activeJob?.progress
-    || runningAny?.message
+  const live = getActiveJob()
+  const jobProgress = live?.progress
+    || (live
+      ? jobs.find((j: { id?: number; status: string }) => j.status === 'running' && j.id === live.jobId)
+          ?.message
+      : null)
     || null
 
   return NextResponse.json({

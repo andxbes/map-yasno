@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3'
 import { copyFileSync, existsSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
-import { closeDb, getDb } from './index'
+import { abortOrphanJobRuns, closeDb, getDb } from './index'
 
 const SQLITE_MAGIC = Buffer.from('SQLite format 3\0')
 const REQUIRED_TABLES = ['meta', 'houses', 'places', 'job_runs']
@@ -77,6 +77,8 @@ export function importSqliteDatabase(dbPath: string, bytes: Buffer) {
   unlinkQuiet(tmpPath)
 
   // Re-open + migrate schema if the dump is slightly older.
-  getDb(dbPath)
+  const db = getDb(dbPath)
+  // Imported job_runs may still say «running» from the source machine — no process here.
+  abortOrphanJobRuns(db)
   return { dbPath, bakPath: existsSync(bakPath) ? bakPath : null }
 }

@@ -212,10 +212,18 @@ export default function AdminDashboard() {
                     style={{ width: `${status.dumpProgress.pct}%` }}
                   />
                 </div>
-                <p className="m-0 text-xs text-muted">
-                  Ще ~{Math.max(1, Math.ceil(((status.dumpProgress.total - status.dumpProgress.done) * 1.2) / 60))}{' '}
-                  хв при ~1 с/вулицю.
-                </p>
+                {status.dumpProgress.done < status.dumpProgress.total ? (
+                  <p className="m-0 text-xs text-muted">
+                    Ще ~
+                    {Math.max(
+                      1,
+                      Math.ceil(((status.dumpProgress.total - status.dumpProgress.done) * 1.2) / 60),
+                    )}{' '}
+                    хв при ~1 с/вулицю.
+                  </p>
+                ) : (
+                  <p className="m-0 text-xs text-muted">Вулиці по дампу закриті — чекаємо map:build / фініш.</p>
+                )}
               </div>
             )}
             {liveLine && (

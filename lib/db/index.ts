@@ -464,6 +464,20 @@ export function finishJobRun(id, { status, message, logText, resultJson } = {}, 
   )
 }
 
+/** After DB import: local «running» rows have no live process on this host. */
+export function abortOrphanJobRuns(db = getDb()) {
+  const info = db
+    .prepare(
+      `UPDATE job_runs
+       SET status = 'error',
+           finished_at = ?,
+           message = COALESCE(message || ' · ', '') || 'перервано імпортом БД'
+       WHERE status = 'running' AND finished_at IS NULL`,
+    )
+    .run(new Date().toISOString())
+  return Number(info.changes || 0)
+}
+
 /**
  * Replace the whole group_drift table with the latest houses-dump diff.
  * Empty/null rows → table cleared (nothing to download).
