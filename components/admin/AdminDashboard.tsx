@@ -70,8 +70,10 @@ export default function AdminDashboard() {
     if (!res.ok) {
       setMessage(
         data.locked
-          ? `Заблоковано на ${data.retryAfterSec || 600} с (занадто багато спроб)`
-          : data.error || `Невірний пароль${data.remaining != null ? ` · лишилось ${data.remaining}` : ''}`,
+          ? 'Забагато спроб. Спробуйте пізніше.'
+          : data.error === 'unauthorized' || res.status === 401
+            ? 'Невірний пароль.'
+            : String(data.error || 'Не вдалося увійти.'),
       )
       await refresh()
       return
@@ -134,25 +136,42 @@ export default function AdminDashboard() {
   if (!status) return <p className="text-muted">Завантаження…</p>
 
   if (!status.authenticated) {
+    const lockSec =
+      status.lock?.locked && status.lock.retryAfterSec != null
+        ? Math.max(0, Math.ceil(Number(status.lock.retryAfterSec)))
+        : 0
+    const lockHint =
+      lockSec > 0
+        ? `Повторити через ~${lockSec} с.`
+        : status.lock?.locked
+          ? 'Спробуйте пізніше.'
+          : ''
     return (
-      <form onSubmit={login} className="mx-auto max-w-md space-y-4 rounded-xl border border-line bg-panel p-6">
+      <form onSubmit={login} className="mx-auto max-w-sm space-y-5 rounded-xl border border-line bg-panel p-6">
         <h2 className="m-0 text-lg font-semibold">Вхід</h2>
-        <p className="m-0 text-sm text-muted">
-          Пароль з <code>ADMIN_PASSWORD</code> у <code>.env.local</code>.
-        </p>
-        <input
-          type="password"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          className="w-full rounded-lg border border-line bg-surface px-3 py-2"
-          placeholder="Пароль"
-          autoFocus
-        />
-        {message && <p className="m-0 text-sm text-red-700">{message}</p>}
-        {status.lock?.locked && (
-          <p className="m-0 text-sm text-maybe">Таймаут ~{status.lock.retryAfterSec} с</p>
-        )}
-        <button type="submit" className="rounded-lg bg-ink px-4 py-2 text-sm font-semibold text-panel">
+        <div className="space-y-3">
+          <input
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            className="w-full rounded-lg border border-line bg-surface px-3 py-2.5"
+            placeholder="Пароль"
+            autoComplete="current-password"
+            disabled={Boolean(status.lock?.locked)}
+            autoFocus
+          />
+          {(message || lockHint) && (
+            <div className="space-y-2 rounded-lg border border-line bg-surface px-3 py-2.5">
+              {message && <p className="m-0 text-sm text-red-700">{message}</p>}
+              {lockHint && <p className="m-0 text-sm text-maybe">{lockHint}</p>}
+            </div>
+          )}
+        </div>
+        <button
+          type="submit"
+          disabled={Boolean(status.lock?.locked)}
+          className="w-full rounded-lg bg-ink px-4 py-2.5 text-sm font-semibold text-panel disabled:opacity-50"
+        >
           Увійти
         </button>
       </form>
