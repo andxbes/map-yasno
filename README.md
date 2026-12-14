@@ -84,7 +84,7 @@ SQLite створюється порожньою при першому стар�
 - `/admin/cookies` — статус / ручна вставка / `dump:cookies`. Куки в SQLite (`meta.dtekCookie`); при старті можуть бути порожні. Legacy `DTEK_COOKIE` з `.env.local` один раз мігрує в БД.
 - `/admin/places` — список, enable/disable, майстер додавання. Пошук ДТЕК читає SQLite; якщо довідник порожній — один live `getStreets` (потрібні куки) і кешує міста в БД. Пошук згортає `и/і/ї` (напр. «Єлізаветівка» → `с. Єлизаветівка`). Nominatim: `limit=20` + soft `viewbox` біля Кам’янського (можна дописати район/область у запит).
 
-Авто-poll розкладу: старт з root layout, інтервал `SCHEDULE_INTERVAL_MS` (default 1h), вимкнути `SCHEDULE_CRON=0`. Singleton на `globalThis` + skip за `scheduler.last_run_at` у SQLite (інакше `next dev`/HMR знову й знову робить `boot` і спамить `schedule` кожні секунди). Годинник в адмінці: `APP_TZ` (IANA, default `Europe/Kyiv`; на боксі в UTC постав `APP_TZ=UTC`). Слоти на карті лишаються за київським часом.
+Авто-poll розкладу: старт з **`instrumentation.ts` при boot** процесу `next start` (без візиту в адмінку / на карту). Інтервал `SCHEDULE_INTERVAL_MS` (default 1h), вимкнути `SCHEDULE_CRON=0`. Адмінка лише показує `last` / `next` / прогрес (і ручні кнопки). Singleton на `globalThis`; таймер у `finally` + heal якщо `next_run_at` прострочений. Skip за `scheduler.last_run_at` у SQLite (інакше HMR у `next dev` спамить `schedule`). Будь-який schedule-run (авто й ручний) оновлює рядок `scheduler`. На boot «сирітські» `job_runs.running` гасяться. Годинник в адмінці: `APP_TZ` (IANA, default `Europe/Kyiv`; на боксі в UTC постав `APP_TZ=UTC`). Слоти на карті лишаються за київським часом.
 
 ---
 
@@ -108,7 +108,7 @@ SQLite створюється порожньою при першому стар�
                                ▼
                           map:build ──► map.json + places/*.json
                                │
-          layout ensureScheduler (poll) ───┘
+     instrumentation ensureScheduler (poll) ───┘
                                │
                          Next API + React map + /admin
 ```

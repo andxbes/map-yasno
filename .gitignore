@@ -10,5 +10,9 @@ config/chrome-cookies-profile/
 *.db
 *.db-wal
 *.db-shm
+*.db.bak
+*.db.import-tmp
+*.db.import-tmp-wal
+*.db.import-tmp-shm
 *.log
 .DS_Store

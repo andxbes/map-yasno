@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { checkLoginAllowed, clientIp, isAdminRequest } from '@/lib/admin-auth'
 import { getDb, getMeta, listJobRuns } from '@/lib/db/index'
+import { ensureScheduler } from '@/lib/ensure-scheduler'
 import { loadProjectEnvSync } from '@/lib/env'
 import { resolveAppTimeZone } from '@/lib/format-time'
 import { getActiveJob, schedulerStatus } from '@/lib/jobs'
@@ -13,6 +14,8 @@ export const dynamic = 'force-dynamic'
 loadProjectEnvSync()
 
 export async function GET(request: Request) {
+  // Heal a dead in-process timer if boot/layout missed it (admin is view-only).
+  ensureScheduler()
   const ip = clientIp(request)
   const lock = checkLoginAllowed(ip)
   if (!isAdminRequest(request)) {

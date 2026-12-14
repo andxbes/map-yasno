@@ -453,17 +453,20 @@ export function finishJobRun(id, { status, message, logText, resultJson } = {}, 
   )
 }
 
-/** After DB import: local «running» rows have no live process on this host. */
-export function abortOrphanJobRuns(db = getDb()) {
+/**
+ * Mark leftover «running» rows as error — no live process owns them
+ * (DB import from another host, or server restart mid-job).
+ */
+export function abortOrphanJobRuns(db = getDb(), reason = 'перервано імпортом БД') {
   const info = db
     .prepare(
       `UPDATE job_runs
        SET status = 'error',
            finished_at = ?,
-           message = COALESCE(message || ' · ', '') || 'перервано імпортом БД'
+           message = COALESCE(message || ' · ', '') || ?
        WHERE status = 'running' AND finished_at IS NULL`,
     )
-    .run(new Date().toISOString())
+    .run(new Date().toISOString(), reason)
   return Number(info.changes || 0)
 }
 

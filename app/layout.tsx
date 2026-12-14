@@ -3,6 +3,7 @@ import ThemeScript from '@/components/ThemeScript'
 import { ensureScheduler } from '@/lib/ensure-scheduler'
 import './globals.css'
 
+// Backup if instrumentation did not run; primary boot is instrumentation.ts.
 ensureScheduler()
 
 export const metadata: Metadata = {

@@ -7,6 +7,7 @@ import 'server-only'
 import { spawn } from 'node:child_process'
 import path from 'node:path'
 import {
+  abortOrphanJobRuns,
   finishJobRun,
   getDb,
   getDtekCookie,
@@ -103,6 +104,19 @@ export function getActiveJob() {
     : null
 }
 
+function markSchedulerAfterSchedule({ status, message, db = getDb(resolveSqlitePath()) }) {
+  const intervalMs = parseScheduleIntervalMs()
+  updateScheduler(
+    {
+      last_run_at: new Date().toISOString(),
+      last_status: status,
+      last_message: message,
+      next_run_at: new Date(Date.now() + intervalMs).toISOString(),
+    },
+    db,
+  )
+}
+
 export async function runScheduleRefresh({ reason = 'manual', forceBuild = false } = {}) {
   if (activeJob) {
     const error = new Error(`job already running: ${activeJob.kind}`)
@@ -129,7 +143,13 @@ export async function runScheduleRefresh({ reason = 'manual', forceBuild = false
       } else {
         log += 'map:build skipped (schedule unchanged)\n'
       }
-      finishJobRun(jobId, { status: 'ok', message: changed ? 'updated' : 'unchanged', logText: log }, db)
+      const message = changed ? 'updated' : 'unchanged'
+      finishJobRun(jobId, { status: 'ok', message, logText: log }, db)
+      markSchedulerAfterSchedule({
+        status: 'ok',
+        message: changed ? 'schedule changed' : 'unchanged',
+        db,
+      })
       return { ok: true, changed, log }
     } catch (error) {
       finishJobRun(
@@ -137,6 +157,7 @@ export async function runScheduleRefresh({ reason = 'manual', forceBuild = false
         { status: 'error', message: error.message, logText: `${log}\n${error.log || ''}` },
         db,
       )
+      markSchedulerAfterSchedule({ status: 'error', message: error.message, db })
       throw error
     } finally {
       activeJob = null
@@ -319,7 +340,16 @@ const CRON_GLOBAL = '__mapYasnoScheduleCron'
 
 function cronState() {
   const g = globalThis
-  if (!g[CRON_GLOBAL]) g[CRON_GLOBAL] = { started: false, timer: null }
+  if (!g[CRON_GLOBAL]) {
+    g[CRON_GLOBAL] = {
+      bootstrapped: false,
+      timer: null,
+      ticking: false,
+      dueAt: 0,
+      scheduleNext: null,
+      tick: null,
+    }
+  }
   return g[CRON_GLOBAL]
 }
 
@@ -341,72 +371,117 @@ export function startScheduleCron() {
   if (process.env.SCHEDULE_CRON === '0') {
     if (state.timer) clearTimeout(state.timer)
     state.timer = null
-    state.started = false
+    state.bootstrapped = false
+    state.ticking = false
+    state.dueAt = 0
     updateScheduler({ enabled: 0, next_run_at: null, last_message: 'disabled by SCHEDULE_CRON=0' })
     return
   }
-  // Survive Next/Turbopack re-evaluating this module (layout side-effect otherwise boots forever).
-  if (state.started) return
-  state.started = true
 
   const intervalMs = parseScheduleIntervalMs()
-  updateScheduler({ enabled: 1, interval_ms: intervalMs })
 
-  const scheduleNext = (delayMs) => {
-    if (state.timer) clearTimeout(state.timer)
-    const delay = Math.max(1_000, Math.floor(delayMs))
-    state.timer = setTimeout(() => {
-      void tick()
-    }, delay)
-    if (typeof state.timer.unref === 'function') state.timer.unref()
-  }
-
-  const tick = async () => {
-    const db = getDb(resolveSqlitePath())
-    const elapsed = msSinceLastScheduleRun(db)
-    if (elapsed < intervalMs - 2_000) {
-      const wait = intervalMs - elapsed
-      updateScheduler({
-        next_run_at: new Date(Date.now() + wait).toISOString(),
-        last_message: getScheduler(db).last_message || 'waiting',
-      })
-      scheduleNext(wait)
-      return
-    }
-
-    const next = new Date(Date.now() + intervalMs).toISOString()
-    updateScheduler({ next_run_at: next })
+  if (!state.bootstrapped) {
+    state.bootstrapped = true
     try {
-      const result = await runScheduleRefresh({ reason: 'hourly' })
-      updateScheduler({
-        last_run_at: new Date().toISOString(),
-        last_status: 'ok',
-        last_message: result.changed ? 'schedule changed' : 'unchanged',
-        next_run_at: next,
-      })
-      scheduleNext(intervalMs)
+      abortOrphanJobRuns(getDb(resolveSqlitePath()), 'перервано рестартом сервера')
     } catch (error) {
-      const busy = Number(error?.status) === 409
-      updateScheduler({
-        last_run_at: busy ? getScheduler(db).last_run_at : new Date().toISOString(),
-        last_status: busy ? getScheduler(db).last_status || 'ok' : 'error',
-        last_message: error.message,
-        next_run_at: busy
-          ? new Date(Date.now() + 30_000).toISOString()
-          : next,
-      })
-      scheduleNext(busy ? 30_000 : intervalMs)
+      console.error('[schedule-cron] abort orphans failed', error)
     }
+    updateScheduler({ enabled: 1, interval_ms: intervalMs })
+
+    state.scheduleNext = (delayMs) => {
+      if (state.timer) clearTimeout(state.timer)
+      const delay = Math.max(1_000, Math.floor(delayMs))
+      state.dueAt = Date.now() + delay
+      // Keep `state.timer` set until tick() clears it — avoids a heal race mid-fire.
+      state.timer = setTimeout(() => {
+        void state.tick()
+      }, delay)
+      // HTTP server keeps the process alive; unref avoids blocking clean shutdown.
+      if (typeof state.timer.unref === 'function') state.timer.unref()
+    }
+
+    state.tick = async () => {
+      if (state.ticking) return
+      state.ticking = true
+      if (state.timer) {
+        clearTimeout(state.timer)
+        state.timer = null
+      }
+      let delay = intervalMs
+      try {
+        const db = getDb(resolveSqlitePath())
+        const elapsed = msSinceLastScheduleRun(db)
+        if (elapsed < intervalMs - 2_000) {
+          delay = intervalMs - elapsed
+          updateScheduler({
+            next_run_at: new Date(Date.now() + delay).toISOString(),
+            last_message: getScheduler(db).last_message || 'waiting',
+          })
+          return
+        }
+
+        updateScheduler({ next_run_at: new Date(Date.now() + intervalMs).toISOString() })
+        try {
+          await runScheduleRefresh({ reason: 'hourly' })
+          delay = intervalMs
+        } catch (error) {
+          const busy = Number(error?.status) === 409
+          if (busy) {
+            delay = 30_000
+            updateScheduler({
+              next_run_at: new Date(Date.now() + delay).toISOString(),
+              last_message: error.message,
+            })
+          } else {
+            delay = intervalMs
+          }
+        }
+      } catch (error) {
+        console.error('[schedule-cron] tick failed', error)
+        delay = Math.min(intervalMs, 60_000)
+        try {
+          updateScheduler({
+            last_status: 'error',
+            last_message: error?.message || String(error),
+            next_run_at: new Date(Date.now() + delay).toISOString(),
+          })
+        } catch {
+          /* ignore */
+        }
+      } finally {
+        state.ticking = false
+        state.scheduleNext(delay)
+      }
+    }
+
+    const elapsed = msSinceLastScheduleRun()
+    if (elapsed >= intervalMs) {
+      void state.tick()
+    } else {
+      const wait = intervalMs - elapsed
+      updateScheduler({ next_run_at: new Date(Date.now() + wait).toISOString() })
+      state.scheduleNext(wait)
+    }
+    return
   }
 
-  const elapsed = msSinceLastScheduleRun()
-  if (elapsed >= intervalMs) {
-    void tick()
-  } else {
-    const wait = intervalMs - elapsed
-    updateScheduler({ next_run_at: new Date(Date.now() + wait).toISOString() })
-    scheduleNext(wait)
+  // Already bootstrapped — heal only when the timer chain is dead.
+  if (state.ticking || state.timer) return
+
+  const dueOverdue = Date.now() > (state.dueAt || 0) + 120_000
+  const next = getScheduler().next_run_at
+  const nextTs = next ? Date.parse(next) : NaN
+  const dbOverdue = !Number.isFinite(nextTs) || Date.now() > nextTs + 120_000
+
+  if (dueOverdue || dbOverdue) {
+    void state.tick()
+    return
   }
+  const elapsed = msSinceLastScheduleRun()
+  const wait = elapsed >= intervalMs ? 1_000 : intervalMs - elapsed
+  updateScheduler({ next_run_at: new Date(Date.now() + wait).toISOString() })
+  state.scheduleNext(wait)
 }
 
 export function schedulerStatus() {
