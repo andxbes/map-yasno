@@ -419,9 +419,16 @@ class HttpSession {
     this.kind = 'http'
   }
 
-  async start() {
+  async start({ requireCookies = false } = {}) {
     const seeded = await loadBrowserCookieHeader()
-    if (!seeded) return
+    if (!seeded) {
+      if (requireCookies) {
+        throw new Error(
+          'schedule: немає куків ДТЕК (meta.dtekCookie) — оновіть /admin/cookies',
+        )
+      }
+      return
+    }
     for (const [name, value] of parseCookieHeader(seeded.header)) {
       this.jar.set(name, value)
     }
@@ -761,7 +768,7 @@ class HttpSession {
 
 async function openSession(delayMs, stats, { scheduleOnly = false } = {}) {
   const session = new HttpSession(delayMs, stats)
-  await session.start()
+  await session.start({ requireCookies: scheduleOnly })
   const assigned = await session.openPage({ scheduleOnly })
   return { session, assigned }
 }
@@ -1063,8 +1070,19 @@ async function main() {
           blocked,
           reason: error.message,
         }
-        if (wantsHouses || !hasCachedSchedule(state) || !Object.keys(state.streetsByCity || {}).length) {
+        // phase=schedule must fail visibly (missing/stale cookies, WAF) — never ok/unchanged on cache.
+        if (
+          opts.phase === 'schedule' ||
+          wantsHouses ||
+          !hasCachedSchedule(state) ||
+          !Object.keys(state.streetsByCity || {}).length
+        ) {
           writeFetchStatus(fetchStatus)
+          if (opts.phase === 'schedule' && blocked) {
+            throw new Error(
+              `schedule: куки скисли / WAF — ${error.message}`,
+            )
+          }
           throw error
         }
         console.warn(
@@ -1083,9 +1101,13 @@ async function main() {
             blocked: false,
             reason: 'fact without slots',
           }
-          if (!hasCachedSchedule(state)) {
+          if (opts.phase === 'schedule' || !hasCachedSchedule(state)) {
             writeFetchStatus(fetchStatus)
-            throw new Error('http: live fact has no slots and sqlite has none')
+            throw new Error(
+              opts.phase === 'schedule'
+                ? 'schedule: live fact без слотів (куки/сесія?)'
+                : 'http: live fact has no slots and sqlite has none',
+            )
           }
           console.warn(
             `http: fact without slots; keeping sqlite schedule ${state.schedule.updatedAt}`,
@@ -1096,15 +1118,27 @@ async function main() {
             blocked: false,
             reason: 'no live fact',
           }
-          if (!hasCachedSchedule(state)) {
+          if (opts.phase === 'schedule' || !hasCachedSchedule(state)) {
             writeFetchStatus(fetchStatus)
-            throw new Error('http: no live schedule and sqlite has none')
+            throw new Error(
+              opts.phase === 'schedule'
+                ? 'schedule: не отримано live fact — перевірте куки на /admin/cookies'
+                : 'http: no live schedule and sqlite has none',
+            )
           }
           console.warn(
             `http: no live fact from probe; keeping sqlite schedule ${state.schedule.updatedAt}`,
           )
         }
         await saveCheckpoint(state)
+      }
+      if (opts.phase === 'schedule' && !fetchStatus.ok) {
+        writeFetchStatus(fetchStatus)
+        throw new Error(
+          fetchStatus.blocked
+            ? `schedule: куки скисли / WAF (${fetchStatus.reason})`
+            : `schedule: не вдалося оновити графік (${fetchStatus.reason || 'unknown'})`,
+        )
       }
       writeFetchStatus(fetchStatus)
       const cityCount = Object.keys(state.streetsByCity).length

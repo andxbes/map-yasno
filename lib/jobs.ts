@@ -466,22 +466,47 @@ export function startScheduleCron() {
     return
   }
 
-  // Already bootstrapped — heal only when the timer chain is dead.
-  if (state.ticking || state.timer) return
+  // Already bootstrapped — heal stale DB times even if a pre-import timer is still armed.
+  if (state.ticking) return
 
-  const dueOverdue = Date.now() > (state.dueAt || 0) + 120_000
   const next = getScheduler().next_run_at
   const nextTs = next ? Date.parse(next) : NaN
-  const dbOverdue = !Number.isFinite(nextTs) || Date.now() > nextTs + 120_000
-
-  if (dueOverdue || dbOverdue) {
+  const dbOverdue = !Number.isFinite(nextTs) || Date.now() > nextTs + 60_000
+  if (dbOverdue) {
     void state.tick()
     return
   }
+  if (state.timer) return
+
   const elapsed = msSinceLastScheduleRun()
   const wait = elapsed >= intervalMs ? 1_000 : intervalMs - elapsed
   updateScheduler({ next_run_at: new Date(Date.now() + wait).toISOString() })
   state.scheduleNext(wait)
+}
+
+/**
+ * After SQLite import (or any external scheduler overwrite): drop the in-memory
+ * timer and run a schedule tick as soon as the active job slot is free.
+ */
+export function nudgeScheduleCron({ reason = 'nudge' } = {}) {
+  if (process.env.SCHEDULE_CRON === '0') return
+  const state = cronState()
+  const intervalMs = parseScheduleIntervalMs()
+  updateScheduler({
+    enabled: 1,
+    interval_ms: intervalMs,
+    next_run_at: new Date().toISOString(),
+    last_message: reason,
+  })
+  startScheduleCron()
+  if (!state.bootstrapped || !state.tick) return
+  if (state.ticking) return
+  if (state.timer) {
+    clearTimeout(state.timer)
+    state.timer = null
+  }
+  // Slight delay so import's map:build can claim activeJob first without a race.
+  state.scheduleNext(2_000)
 }
 
 export function schedulerStatus() {

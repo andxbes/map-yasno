@@ -5,7 +5,7 @@ import { NextResponse } from 'next/server'
 import { isAdminRequest } from '@/lib/admin-auth'
 import { importSqliteDatabase } from '@/lib/db/import-sqlite'
 import { loadProjectEnvSync } from '@/lib/env'
-import { getActiveJob, runMapBuild } from '@/lib/jobs'
+import { getActiveJob, nudgeScheduleCron, runMapBuild } from '@/lib/jobs'
 import { resolveSqlitePath } from '@/lib/paths'
 
 export const runtime = 'nodejs'
@@ -69,15 +69,18 @@ export async function POST(request: Request) {
   const bytes = Buffer.from(await entry.arrayBuffer())
   try {
     const result = importSqliteDatabase(resolveSqlitePath(), bytes)
+    // Imported scheduler.* is from another host — re-arm poll (stale next_run_at).
+    nudgeScheduleCron({ reason: 'imported — schedule poll armed' })
     // SQLite has groups/schedule; map.json / places/* must be rebuilt from it.
     void runMapBuild({ places: [] }).catch(() => {})
     return NextResponse.json({
       ok: true,
       message:
-        'Базу замінено (попередня → *.bak). Запущено автоматичний map:build — стежте в «Останні задачі».',
+        'Базу замінено (попередня → *.bak). Запущено map:build; авто-графік переозброєно — стежте в «Останні задачі».',
       dbPath: path.basename(result.dbPath),
       bak: result.bakPath ? path.basename(result.bakPath) : null,
       mapBuild: true,
+      scheduleNudge: true,
     })
   } catch (error) {
     const status = Number((error as { status?: number })?.status) || 500
