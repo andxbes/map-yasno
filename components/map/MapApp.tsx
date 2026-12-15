@@ -830,10 +830,9 @@ export default function MapApp() {
           }
           const highlighted = paintOutageHighlight(data, props.placeId)
           popup.setHTML(popupBaseHtml(feature, liveOutageHtml(data, props)))
-          if (
-            highlighted.length &&
-            (props.kind === 'street' || !props.house || highlighted.length > 1)
-          ) {
+          // Only auto-frame when the click was on the street itself. House clicks
+          // must stay put — fitting all street outages yank you down a long avenue.
+          if (highlighted.length && (props.kind === 'street' || !props.house)) {
             fitOutageHighlight(highlighted)
           }
         })
@@ -859,8 +858,16 @@ export default function MapApp() {
 
     map.on('click', (event: maplibre.MapMouseEvent) => {
       if (!map.getLayer('buildings') || !map.getLayer('streets')) return
-      const features = map.queryRenderedFeatures(event.point, { layers: ['buildings', 'streets'] })
-      const feature = features[0] as Feature | undefined
+      // Prefer a building when the point hits both: street corridors are wide and
+      // otherwise steal the click, then fitBounds jumps to every live outage.
+      const buildingLayers = ['outage-hl-fill', 'buildings'].filter((id) => map.getLayer(id))
+      const buildingHit = map.queryRenderedFeatures(event.point, { layers: buildingLayers })[0] as
+        | Feature
+        | undefined
+      const streetHit = map.queryRenderedFeatures(event.point, { layers: ['streets'] })[0] as
+        | Feature
+        | undefined
+      const feature = buildingHit || streetHit
       if (!feature) return
       showFeaturePopup(feature, event.lngLat)
     })
