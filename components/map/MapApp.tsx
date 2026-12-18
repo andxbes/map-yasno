@@ -21,6 +21,7 @@ import {
   snapMinute,
   statusAt,
   transitionMinutes,
+  withDistinctGroupColors,
 } from '@/lib/map/schedule'
 import {
   THEME_EVENT,
@@ -428,7 +429,10 @@ export default function MapApp() {
         }
         const data = (await res.json()) as CityManifest
         if (cancelled) return
-        setCity(data)
+        setCity({
+          ...data,
+          groups: withDistinctGroupColors(Array.isArray(data.groups) ? data.groups : []),
+        })
         const stored = typeof window !== 'undefined' ? localStorage.getItem(PLACE_KEY) : null
         const ids = new Set((data.places || []).map((p) => p.id))
         const initial =

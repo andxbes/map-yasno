@@ -18,6 +18,44 @@ export type Group = {
   slotsTomorrow?: Slot[]
 }
 
+/**
+ * High-contrast hues for dark basemap (spread by golden angle so 3.x ≠ 13.x).
+ * Saturation/lightness tuned to stay readable on OpenFreeMap Dark.
+ */
+export function colorForGroupId(id: string): string {
+  const major = Number(String(id).match(/(\d+)/)?.[1] || 0)
+  const hue = ((Math.max(0, major) * 137.508) % 360 + 360) % 360
+  return hslToHex(hue, 84, 54)
+}
+
+/** Remap group colors for UI/map without waiting for map:build. */
+export function withDistinctGroupColors<T extends { id: string; color: string }>(groups: T[]): T[] {
+  return (groups || []).map((group) => ({ ...group, color: colorForGroupId(group.id) }))
+}
+
+function hslToHex(h: number, s: number, l: number): string {
+  const sat = Math.max(0, Math.min(100, s)) / 100
+  const light = Math.max(0, Math.min(100, l)) / 100
+  const c = (1 - Math.abs(2 * light - 1)) * sat
+  const hp = ((h % 360) + 360) % 360 / 60
+  const x = c * (1 - Math.abs((hp % 2) - 1))
+  let r = 0
+  let g = 0
+  let b = 0
+  if (hp < 1) [r, g, b] = [c, x, 0]
+  else if (hp < 2) [r, g, b] = [x, c, 0]
+  else if (hp < 3) [r, g, b] = [0, c, x]
+  else if (hp < 4) [r, g, b] = [0, x, c]
+  else if (hp < 5) [r, g, b] = [x, 0, c]
+  else [r, g, b] = [c, 0, x]
+  const m = light - c / 2
+  const to = (v: number) =>
+    Math.round(Math.max(0, Math.min(1, v + m)) * 255)
+      .toString(16)
+      .padStart(2, '0')
+  return `#${to(r)}${to(g)}${to(b)}`
+}
+
 export function activeSlots(group: Group | undefined, day: 'today' | 'tomorrow'): Slot[] {
   if (!group) return []
   if (day === 'tomorrow') return group.slotsTomorrow || []

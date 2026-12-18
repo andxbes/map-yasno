@@ -90,7 +90,7 @@ SQLite створюється порожньою при першому стар�
 
 ## UI карти
 
-- React + MapLibre; селект НП, «Де є світло», горизонт часу (Київ), групи, пошук адреси, mobile dock. Карта/`html,body` на `100dvh` без розтягування сторінки — список груп скролиться в сайдбарі.
+- React + MapLibre; селект НП, «Де є світло», горизонт часу (Київ), групи, пошук адреси, mobile dock. Кольори груп — golden-angle HSL (3.1 і 13.1 більше не «однакові» помаранчеві); на клієнті перефарбовує без обов’язкового `map:build`. Карта/`html,body` на `100dvh` без розтягування сторінки — список груп скролиться в сайдбарі.
 - Старт карти: MapLibre/підложка стартує одразу (паралельно з `/api/city`); шари ДТЕК — після маніфесту. Оверлей-лоадер; prefetch; `preconnect` OpenFreeMap. `/api/city` і `/api/places/[id]` — `max-age=60, stale-while-revalidate=600` (без ручного gzip у route handlers: Next знімає `Content-Encoding` і ламає JSON). Важке НП: `?part=streets` → ready, потім `?part=buildings` у фоні. RAM-кеш чанків скидається після `map:build`.
 - Тема: **Світла / Темна / Авто** (сайдбар карти й адмінка); `localStorage` ключ `map-yasno-theme` (`light`|`dark`|`auto`). Авто = `prefers-color-scheme`. Підложка карти: OpenFreeMap Positron ↔ Dark.
 - Favicon: лампочка на прозорому фоні — `app/icon.svg` / `app/icon.png` / `public/favicon.ico`.

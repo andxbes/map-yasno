@@ -14,6 +14,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { getDb, getScheduleBundle, listAddresses } from '@/lib/db/index.ts'
 import { loadProjectEnvSync } from '@/lib/env.ts'
+import { colorForGroupId } from '@/lib/map/schedule.ts'
 import { resolveSqlitePath } from '@/lib/paths.ts'
 import {
   getEnabledPlaces,
@@ -221,27 +222,6 @@ async function writeOsmJson(osmPath, elements) {
   await writeFile(partial, payload)
   await rename(partial, osmPath)
 }
-
-const PALETTE = [
-  '#d62828',
-  '#f77f00',
-  '#fcbf49',
-  '#90be6d',
-  '#43aa8b',
-  '#2a9d8f',
-  '#0077b6',
-  '#023e8a',
-  '#6a4c93',
-  '#9b2226',
-  '#bb3e03',
-  '#ae2012',
-  '#ee9b00',
-  '#ca6702',
-  '#0a9396',
-  '#005f73',
-  '#9b5de5',
-  '#f15bb5',
-]
 
 const STREET_TYPE_CANON = {
   вулиця: 'вул',
@@ -1261,18 +1241,14 @@ async function main() {
     return am - bm || asub - bsub
   })
 
-  const groups = ids.map((id) => {
-    const match = String(id).match(/(\d+)/)
-    const index = match ? Number(match[1]) - 1 : 0
-    return {
-      id,
-      color: PALETTE[index % PALETTE.length],
-      houses: houseCounts.get(id) || 0,
-      onMap: onMap.get(id) || 0,
-      slots: day[id]?.slots || [],
-      slotsTomorrow: hasTomorrow ? dayTomorrow[id]?.slots || [] : undefined,
-    }
-  })
+  const groups = ids.map((id) => ({
+    id,
+    color: colorForGroupId(id),
+    houses: houseCounts.get(id) || 0,
+    onMap: onMap.get(id) || 0,
+    slots: day[id]?.slots || [],
+    slotsTomorrow: hasTomorrow ? dayTomorrow[id]?.slots || [] : undefined,
+  }))
 
   finalPlaceMeta = finalPlaceMeta.sort((a, b) => a.label.localeCompare(b.label, 'uk'))
   const defaultPlace =
