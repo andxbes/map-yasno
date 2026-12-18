@@ -1410,7 +1410,7 @@ export default function MapApp() {
         <>
           <button
             type="button"
-            className="fixed bottom-[calc(7.5rem+env(safe-area-inset-bottom))] right-3 z-20 rounded-full border border-line bg-panel px-4 py-2 text-sm font-semibold shadow md:hidden"
+            className="fixed top-3 left-3 z-20 rounded-full border border-line bg-panel px-3 py-2 text-xs leading-none font-semibold shadow md:hidden"
             onClick={() => setPanelOpen(true)}
           >
             Групи
