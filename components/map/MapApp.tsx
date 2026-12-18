@@ -1237,7 +1237,7 @@ export default function MapApp() {
           </label>
           <button
             type="button"
-            className="rounded-lg border border-line bg-surface px-2 py-1 text-sm font-semibold"
+            className="rounded-lg border border-line bg-surface px-2 py-1 text-sm font-semibold cursor-pointer"
             onClick={jumpToNow}
             title="До поточного часу"
           >
@@ -1245,7 +1245,7 @@ export default function MapApp() {
           </button>
         </div>
         <div className="flex items-center gap-2">
-          <button type="button" className="rounded-lg border border-line px-2 py-1 font-bold" onClick={() => nudge(-1)}>
+          <button type="button" className="rounded-lg border border-line px-2 py-1 font-bold cursor-pointer" onClick={() => nudge(-1)}>
             −
           </button>
           <input
@@ -1258,7 +1258,7 @@ export default function MapApp() {
             aria-label="Час на графіку"
             onChange={(e) => onHorizonChange(Number(e.target.value))}
           />
-          <button type="button" className="rounded-lg border border-line px-2 py-1 font-bold" onClick={() => nudge(1)}>
+          <button type="button" className="rounded-lg border border-line px-2 py-1 font-bold cursor-pointer" onClick={() => nudge(1)}>
             +
           </button>
         </div>
@@ -1299,7 +1299,7 @@ export default function MapApp() {
         </div>
         <button
           type="button"
-          className="rounded-[10px] border border-line bg-surface px-3 text-sm font-semibold"
+          className="rounded-[10px] border border-line bg-surface px-3 text-sm font-semibold cursor-pointer"
           onClick={() => {
             setSelected(new Set())
             setFilterOn(true)
@@ -1321,7 +1321,7 @@ export default function MapApp() {
             <li key={group.id} className={`border-b border-line ${dim ? 'opacity-45' : ''}`}>
               <button
                 type="button"
-                className={`flex w-full items-center gap-3 px-4 py-3 text-left ${selected.has(group.id) ? 'bg-page' : ''}`}
+                className={`flex w-full items-center gap-3 px-4 py-3 text-left cursor-pointer ${selected.has(group.id) ? 'bg-page' : ''}`}
                 onClick={() => toggleGroup(group.id)}
               >
                 <span className="h-3 w-3 shrink-0 rounded-full" style={{ background: group.color }} />
@@ -1410,7 +1410,7 @@ export default function MapApp() {
         <>
           <button
             type="button"
-            className="fixed top-3 left-3 z-20 rounded-full border border-line bg-panel px-3 py-2 text-xs leading-none font-semibold shadow md:hidden"
+            className="fixed top-3 left-3 z-20 rounded-full border border-line bg-panel px-3 py-2 text-xs leading-none font-semibold shadow md:hidden cursor-pointer"
             onClick={() => setPanelOpen(true)}
           >
             Групи
@@ -1418,7 +1418,7 @@ export default function MapApp() {
 
           <div className="fixed inset-x-0 bottom-0 z-20 space-y-2 border-t border-line bg-dock p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] backdrop-blur md:hidden">
             <select
-              className="w-full rounded-[10px] border border-line bg-surface px-2.5 py-2 text-base font-semibold"
+              className="w-full rounded-[10px] border border-line bg-surface px-2.5 py-2 text-base font-semibold cursor-pointer"
               value={activePlaceId}
               onChange={(e) => focusPlace(e.target.value)}
             >
@@ -1429,7 +1429,7 @@ export default function MapApp() {
               ))}
             </select>
             <div className="flex items-center gap-2">
-              <button type="button" className="rounded-lg border border-line px-2 py-1 font-bold" onClick={() => nudge(-1)}>
+              <button type="button" className="rounded-lg border border-line px-2 py-1 font-bold cursor-pointer" onClick={() => nudge(-1)}>
                 −
               </button>
               <input
@@ -1440,10 +1440,10 @@ export default function MapApp() {
                 className="w-full"
                 onChange={(e) => onHorizonChange(Number(e.target.value))}
               />
-              <button type="button" className="rounded-lg border border-line px-2 py-1 font-bold" onClick={() => nudge(1)}>
+              <button type="button" className="rounded-lg border border-line px-2 py-1 font-bold cursor-pointer" onClick={() => nudge(1)}>
                 +
               </button>
-              <button type="button" className="rounded-lg border border-line px-2 py-1 text-sm font-semibold" onClick={jumpToNow}>
+              <button type="button" className="rounded-lg border border-line px-2 py-1 text-sm font-semibold cursor-pointer" onClick={jumpToNow}>
                 {clockLabel(minute)}
               </button>
             </div>
@@ -1473,7 +1473,7 @@ export default function MapApp() {
                 <button
                   key={group.id}
                   type="button"
-                  className="rounded-full border border-line bg-surface px-2 py-0.5 text-xs font-semibold"
+                  className="rounded-full border border-line bg-surface px-2 py-0.5 text-xs font-semibold cursor-pointer"
                   style={{ borderColor: group.color }}
                   onClick={() => toggleGroup(group.id)}
                 >
