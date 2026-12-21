@@ -9,6 +9,7 @@ import {
   STEP_MIN,
   STATUS,
   type Group,
+  alignCitySchedule,
   clockLabel,
   formatScheduleDay,
   groupIsLit,
@@ -423,16 +424,18 @@ export default function MapApp() {
     let cancelled = false
     ;(async () => {
       try {
-        const res = await fetch('/api/city')
+        const res = await fetch('/api/city', { cache: 'no-store' })
         if (!res.ok) {
           throw new Error('Немає map.json — в адмінці натисніть «Побудувати карту» (або redo груп)')
         }
         const data = (await res.json()) as CityManifest
         if (cancelled) return
-        setCity({
-          ...data,
-          groups: withDistinctGroupColors(Array.isArray(data.groups) ? data.groups : []),
-        })
+        setCity(
+          alignCitySchedule({
+            ...data,
+            groups: withDistinctGroupColors(Array.isArray(data.groups) ? data.groups : []),
+          }),
+        )
         const stored = typeof window !== 'undefined' ? localStorage.getItem(PLACE_KEY) : null
         const ids = new Set((data.places || []).map((p) => p.id))
         const initial =
@@ -988,6 +991,27 @@ export default function MapApp() {
     return () => clearInterval(id)
   }, [scheduleDay])
 
+  // Overnight tab: promote yesterday's tomorrow as soon as Kyiv date rolls.
+  useEffect(() => {
+    const roll = () => {
+      setCity((prev) => {
+        if (!prev) return prev
+        const aligned = alignCitySchedule(prev)
+        return aligned.today === prev.today && aligned.hasTomorrow === prev.hasTomorrow ? prev : aligned
+      })
+    }
+    roll()
+    const id = window.setInterval(roll, 15_000)
+    return () => clearInterval(id)
+  }, [])
+
+  useEffect(() => {
+    if (!city?.today) return
+    setScheduleDay('today')
+    setFollowNow(true)
+    setSelectedMinute(snapMinute(nowMinute()))
+  }, [city?.today])
+
   useEffect(() => {
     const id = window.setInterval(async () => {
       try {
@@ -995,7 +1019,9 @@ export default function MapApp() {
         if (!city) return
         if (meta.today !== city.today || meta.updatedAt !== city.updatedAt) {
           const bust = encodeURIComponent(String(meta.updatedAt || Date.now()))
-          const fresh = await fetch(`/api/city?v=${bust}`, { cache: 'no-store' }).then((r) => r.json())
+          const fresh = alignCitySchedule(
+            (await fetch(`/api/city?v=${bust}`, { cache: 'no-store' }).then((r) => r.json())) as CityManifest,
+          )
           if (fresh.today === meta.today && fresh.updatedAt === meta.updatedAt) {
             window.location.reload()
           }

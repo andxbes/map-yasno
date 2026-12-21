@@ -75,16 +75,87 @@ export function statusAt(
   return null
 }
 
-export function nowMinute(): number {
+export function nowMinute(now = new Date()): number {
   const parts = new Intl.DateTimeFormat('en-GB', {
     timeZone: 'Europe/Kyiv',
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,
-  }).formatToParts(new Date())
+  }).formatToParts(now)
   const hour = Number(parts.find((p) => p.type === 'hour')?.value || 0)
   const minute = Number(parts.find((p) => p.type === 'minute')?.value || 0)
   return hour * 60 + minute
+}
+
+/** Calendar date in Europe/Kyiv as `YYYY-MM-DD`. */
+export function calendarDateInKyiv(now = new Date()): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Europe/Kyiv',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now)
+}
+
+export function nextCalendarDay(isoDate: string | null | undefined): string | null {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return null
+  const [year, month, day] = isoDate.split('-').map(Number)
+  const dt = new Date(Date.UTC(year, month - 1, day))
+  dt.setUTCDate(dt.getUTCDate() + 1)
+  return dt.toISOString().slice(0, 10)
+}
+
+/**
+ * After Kyiv midnight the last dump still labels yesterday as `today` and
+ * today's slots as `tomorrow`. Promote that snapshot so the map matches the
+ * calendar until the next successful schedule poll.
+ */
+export function alignCitySchedule<
+  T extends {
+    today?: string
+    tomorrow?: string | null
+    hasTomorrow?: boolean
+    groups?: Array<Group & { slotsTomorrow?: Slot[] }>
+  },
+>(city: T, kyivToday = calendarDateInKyiv()): T {
+  const storedToday = city.today
+  if (!storedToday || storedToday >= kyivToday) return city
+
+  const storedTomorrow = city.tomorrow || nextCalendarDay(storedToday)
+  if (!city.hasTomorrow || storedTomorrow !== kyivToday) return city
+
+  return {
+    ...city,
+    today: kyivToday,
+    tomorrow: null,
+    hasTomorrow: false,
+    groups: (city.groups || []).map((group) => ({
+      ...group,
+      slots: group.slotsTomorrow || [],
+      slotsTomorrow: undefined,
+    })),
+  }
+}
+
+/** Meta `today` for clients: Kyiv date once yesterday's dump already has that day. */
+export function effectiveScheduleToday(
+  storedToday: string | null | undefined,
+  kyivToday: string,
+  hasKyivDay: boolean,
+): string | null {
+  if (!storedToday) return storedToday ?? null
+  if (storedToday < kyivToday && hasKyivDay && nextCalendarDay(storedToday) === kyivToday) {
+    return kyivToday
+  }
+  return storedToday
+}
+
+/** Milliseconds until ~15s after the next Kyiv midnight. */
+export function msUntilKyivMidnightCatchup(now = new Date()): number {
+  const minute = nowMinute(now)
+  const msIntoMinute = now.getTime() % 60_000
+  const minutesLeft = Math.max(1, 24 * 60 - minute)
+  return minutesLeft * 60_000 - msIntoMinute + 15_000
 }
 
 export function snapMinute(minute: number): number {

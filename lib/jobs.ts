@@ -20,6 +20,7 @@ import {
 } from './db/index'
 import { loadProjectEnvSync } from './env'
 import { extractGroupDriftFromLog } from './group-drift'
+import { calendarDateInKyiv, msUntilKyivMidnightCatchup } from './map/schedule'
 import { clearPlaceChunkCache } from './place-chunks'
 import { ROOT, resolveSqlitePath } from './paths'
 
@@ -366,6 +367,18 @@ function msSinceLastScheduleRun(db = getDb(resolveSqlitePath())) {
   return Date.now() - ts
 }
 
+function scheduleDateIsStale(db = getDb(resolveSqlitePath())) {
+  const stored = getMeta(db, 'today')
+  const kyivToday = calendarDateInKyiv()
+  return Boolean(stored && kyivToday && stored < kyivToday)
+}
+
+function nextCronDelayMs(intervalMs, elapsed, db = getDb(resolveSqlitePath())) {
+  if (scheduleDateIsStale(db)) return 1_000
+  const remain = elapsed >= intervalMs ? 1_000 : Math.max(1_000, intervalMs - elapsed)
+  return Math.min(remain, msUntilKyivMidnightCatchup())
+}
+
 export function startScheduleCron() {
   const state = cronState()
   if (process.env.SCHEDULE_CRON === '0') {
@@ -412,8 +425,9 @@ export function startScheduleCron() {
       try {
         const db = getDb(resolveSqlitePath())
         const elapsed = msSinceLastScheduleRun(db)
-        if (elapsed < intervalMs - 2_000) {
-          delay = intervalMs - elapsed
+        const dateStale = scheduleDateIsStale(db)
+        if (elapsed < intervalMs - 2_000 && !dateStale) {
+          delay = nextCronDelayMs(intervalMs, elapsed, db)
           updateScheduler({
             next_run_at: new Date(Date.now() + delay).toISOString(),
             last_message: getScheduler(db).last_message || 'waiting',
@@ -423,8 +437,8 @@ export function startScheduleCron() {
 
         updateScheduler({ next_run_at: new Date(Date.now() + intervalMs).toISOString() })
         try {
-          await runScheduleRefresh({ reason: 'hourly' })
-          delay = intervalMs
+          await runScheduleRefresh({ reason: dateStale ? 'midnight' : 'hourly' })
+          delay = scheduleDateIsStale(db) ? 60_000 : intervalMs
         } catch (error) {
           const busy = Number(error?.status) === 409
           if (busy) {
@@ -434,7 +448,7 @@ export function startScheduleCron() {
               last_message: error.message,
             })
           } else {
-            delay = intervalMs
+            delay = scheduleDateIsStale(db) ? 60_000 : intervalMs
           }
         }
       } catch (error) {
@@ -456,10 +470,10 @@ export function startScheduleCron() {
     }
 
     const elapsed = msSinceLastScheduleRun()
-    if (elapsed >= intervalMs) {
+    if (elapsed >= intervalMs || scheduleDateIsStale()) {
       void state.tick()
     } else {
-      const wait = intervalMs - elapsed
+      const wait = nextCronDelayMs(intervalMs, elapsed)
       updateScheduler({ next_run_at: new Date(Date.now() + wait).toISOString() })
       state.scheduleNext(wait)
     }
@@ -472,14 +486,14 @@ export function startScheduleCron() {
   const next = getScheduler().next_run_at
   const nextTs = next ? Date.parse(next) : NaN
   const dbOverdue = !Number.isFinite(nextTs) || Date.now() > nextTs + 60_000
-  if (dbOverdue) {
+  if (dbOverdue || scheduleDateIsStale()) {
     void state.tick()
     return
   }
   if (state.timer) return
 
   const elapsed = msSinceLastScheduleRun()
-  const wait = elapsed >= intervalMs ? 1_000 : intervalMs - elapsed
+  const wait = nextCronDelayMs(intervalMs, elapsed)
   updateScheduler({ next_run_at: new Date(Date.now() + wait).toISOString() })
   state.scheduleNext(wait)
 }
