@@ -18,16 +18,16 @@
 
 :root {
   color-scheme: light;
-  --ink: #1c1917;
-  --muted: #57534e;
-  --line: #e7e5e4;
-  --panel: #fffcf7;
-  --surface: #ffffff;
-  --yes: #16a34a;
+  --ink: #0c0a09;
+  --muted: #3f3a36;
+  --line: #8a847c;
+  --panel: #ffffff;
+  --surface: #f4f1ea;
+  --yes: #166534;
   --no: #1c1917;
-  --maybe: #c2410c;
-  --dock: rgba(255, 252, 247, 0.94);
-  --page: #f5f5f4;
+  --maybe: #9a3412;
+  --dock: rgba(255, 255, 255, 0.96);
+  --page: #e7e2d8;
 }
 
 .dark {

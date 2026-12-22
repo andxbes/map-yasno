@@ -19,18 +19,22 @@ export type Group = {
 }
 
 /**
- * High-contrast hues for dark basemap (spread by golden angle so 3.x ≠ 13.x).
- * Saturation/lightness tuned to stay readable on OpenFreeMap Dark.
+ * High-contrast hues (spread by golden angle so 3.x ≠ 13.x).
+ * Dark: lightness tuned for OpenFreeMap Dark. Light: darker fills for Positron.
  */
-export function colorForGroupId(id: string): string {
+export function colorForGroupId(id: string, theme: 'light' | 'dark' = 'dark'): string {
   const major = Number(String(id).match(/(\d+)/)?.[1] || 0)
   const hue = ((Math.max(0, major) * 137.508) % 360 + 360) % 360
-  return hslToHex(hue, 84, 54)
+  // Light basemap washes mid pastels; darker fills keep groups readable.
+  return theme === 'light' ? hslToHex(hue, 86, 36) : hslToHex(hue, 84, 54)
 }
 
 /** Remap group colors for UI/map without waiting for map:build. */
-export function withDistinctGroupColors<T extends { id: string; color: string }>(groups: T[]): T[] {
-  return (groups || []).map((group) => ({ ...group, color: colorForGroupId(group.id) }))
+export function withDistinctGroupColors<T extends { id: string; color: string }>(
+  groups: T[],
+  theme: 'light' | 'dark' = 'dark',
+): T[] {
+  return (groups || []).map((group) => ({ ...group, color: colorForGroupId(group.id, theme) }))
 }
 
 function hslToHex(h: number, s: number, l: number): string {
@@ -248,16 +252,20 @@ export function relativeLabel(selectedMin: number, now: number): string {
   return diff < 0 ? `${text} тому` : `через ${text}`
 }
 
-export function matchColor(selected: Set<string>, groups: Group[]): unknown {
+export function matchColor(
+  selected: Set<string>,
+  groups: Group[],
+  fallback = '#a8a29e',
+): unknown {
   if (selected.size === 1) {
     const id = [...selected][0]
-    return groups.find((g) => g.id === id)?.color || '#a8a29e'
+    return groups.find((g) => g.id === id)?.color || fallback
   }
   const expr: unknown[] = ['match', ['get', 'group']]
   for (const group of groups) {
     expr.push(group.id, group.color)
   }
-  expr.push('#a8a29e')
+  expr.push(fallback)
   return expr
 }
 

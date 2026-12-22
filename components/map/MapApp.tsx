@@ -96,7 +96,7 @@ const LOAD_PHASE_HINT: Record<LoadPhase, string> = {
 
 /** Halo so group labels stay readable on the day-chart row background. */
 const GROUP_TEXT_SHADOW =
-  '[text-shadow:0_0_2px_var(--panel),0_0_4px_var(--panel),0_1px_1px_var(--panel)]'
+  '[text-shadow:0_0_1px_var(--panel)] dark:[text-shadow:0_0_2px_var(--panel),0_0_4px_var(--panel),0_1px_1px_var(--panel)]'
 
 type LiveHouseRow = {
   house?: string
@@ -206,7 +206,7 @@ function LightFilterButton({ on, onToggle }: { on: boolean; onToggle: () => void
       type="button"
       className={`inline-flex h-7 w-7 items-center justify-center rounded-md border cursor-pointer ${
         on
-          ? 'border-amber-400/70 bg-amber-400/15 text-amber-400'
+          ? 'border-amber-600 bg-amber-300 text-amber-950 dark:border-amber-400/70 dark:bg-amber-400/15 dark:text-amber-400'
           : 'border-line bg-surface text-muted'
       }`}
       title="Де є світло"
@@ -229,7 +229,7 @@ function LightFilterButton({ on, onToggle }: { on: boolean; onToggle: () => void
           strokeWidth="1.7"
           strokeLinecap="round"
         />
-        {on ? <circle cx="16" cy="10.6" r="1.45" className="fill-amber-100" /> : null}
+        {on ? <circle cx="16" cy="10.6" r="1.45" className="fill-amber-50 dark:fill-amber-100" /> : null}
         {on ? null : (
           <path
             d="M8 8.2 24 24.2"
@@ -479,7 +479,7 @@ export default function MapApp() {
     const map = mapRef.current
     if (!map?.getLayer('buildings')) return
     const filter = layerFilter(selected, filterOn, minute, groups, groupById, scheduleDay)
-    const color = matchColor(selected, groups)
+    const color = matchColor(selected, groups, resolveTheme() === 'light' ? '#57534e' : '#a8a29e')
     for (const id of ['buildings', 'buildings-line', 'streets', 'streets-outline']) {
       if (!map.getLayer(id)) continue
       map.setFilter(id, filter as maplibre.FilterSpecification)
@@ -504,7 +504,10 @@ export default function MapApp() {
         setCity(
           alignCitySchedule({
             ...data,
-            groups: withDistinctGroupColors(Array.isArray(data.groups) ? data.groups : []),
+            groups: withDistinctGroupColors(
+              Array.isArray(data.groups) ? data.groups : [],
+              resolveTheme(),
+            ),
           }),
         )
         const stored = typeof window !== 'undefined' ? localStorage.getItem(PLACE_KEY) : null
@@ -592,14 +595,16 @@ export default function MapApp() {
           data: { type: 'FeatureCollection', features: [] },
         })
       }
+      const light = resolveTheme() === 'light'
+      const fallback = light ? '#57534e' : '#a8a29e'
       if (!map.getLayer('streets')) {
         map.addLayer({
           id: 'streets',
           type: 'fill',
           source: 'streets',
           paint: {
-            'fill-color': '#a8a29e',
-            'fill-opacity': ['case', ['get', 'multi'], 0.18, 0.28],
+            'fill-color': fallback,
+            'fill-opacity': light ? ['case', ['get', 'multi'], 0.42, 0.58] : ['case', ['get', 'multi'], 0.18, 0.28],
           },
         })
       }
@@ -608,7 +613,11 @@ export default function MapApp() {
           id: 'streets-outline',
           type: 'line',
           source: 'streets',
-          paint: { 'line-color': '#a8a29e', 'line-width': 1, 'line-opacity': 0.5 },
+          paint: {
+            'line-color': fallback,
+            'line-width': light ? 1.5 : 1,
+            'line-opacity': light ? 0.9 : 0.5,
+          },
         })
       }
       if (!map.getLayer('buildings')) {
@@ -617,8 +626,8 @@ export default function MapApp() {
           type: 'fill',
           source: 'buildings',
           paint: {
-            'fill-color': '#a8a29e',
-            'fill-opacity': ['case', ['get', 'multi'], 0.42, 0.55],
+            'fill-color': fallback,
+            'fill-opacity': light ? ['case', ['get', 'multi'], 0.72, 0.84] : ['case', ['get', 'multi'], 0.42, 0.55],
           },
         })
       }
@@ -627,7 +636,11 @@ export default function MapApp() {
           id: 'buildings-line',
           type: 'line',
           source: 'buildings',
-          paint: { 'line-color': '#a8a29e', 'line-width': 1, 'line-opacity': 0.7 },
+          paint: {
+            'line-color': fallback,
+            'line-width': light ? 1.5 : 1,
+            'line-opacity': light ? 0.95 : 0.7,
+          },
         })
       }
       if (!map.getLayer('outage-hl-fill')) {
@@ -1003,8 +1016,17 @@ export default function MapApp() {
     }
     window.addEventListener(THEME_EVENT, onThemeChange)
 
+    const onThemeColors = (event: Event) => {
+      const resolved = (event as CustomEvent<ThemeChangeDetail>).detail?.resolved || resolveTheme()
+      setCity((prev) =>
+        prev ? { ...prev, groups: withDistinctGroupColors(prev.groups, resolved) } : prev,
+      )
+    }
+    window.addEventListener(THEME_EVENT, onThemeColors)
+
     return () => {
       window.removeEventListener(THEME_EVENT, onThemeChange)
+      window.removeEventListener(THEME_EVENT, onThemeColors)
       document.removeEventListener('click', onDocClick)
       map.off('sourcedata', collapseAttribOnce)
       showFeaturePopupRef.current = null
@@ -1376,7 +1398,7 @@ export default function MapApp() {
             max={DAY_STEPS - 1}
             step={1}
             value={horizonStep}
-            className="h-4 min-w-0 flex-1"
+            className="h-4 min-w-0 flex-1 accent-ink"
             aria-label="Час на графіку"
             onChange={(e) => onHorizonChange(Number(e.target.value))}
           />
@@ -1459,12 +1481,20 @@ export default function MapApp() {
           const dayLightTitle = dayLight ? `Світло за добу: ${dayLight}` : undefined
           const open = selected.has(group.id)
           return (
-            <li key={group.id} className={`relative overflow-hidden border-b border-line ${dim ? 'opacity-45' : ''}`}>
+            <li
+              key={group.id}
+              className={`relative overflow-hidden border-b border-line ${dim ? 'opacity-85 dark:opacity-45' : ''}`}
+            >
               {slots.length > 0 && (
                 <div className="pointer-events-none absolute inset-0 flex" aria-hidden>
                   {Array.from({ length: 48 }, (_, half) => {
                     const st = statusAt(groupById, group.id, half * 30, scheduleDay)
-                    const bg = st === 'yes' ? 'bg-yes/35' : st === 'maybe' ? 'bg-maybe/35' : 'bg-transparent'
+                    const bg =
+                      st === 'yes'
+                        ? 'bg-yes/50 dark:bg-yes/35'
+                        : st === 'maybe'
+                          ? 'bg-maybe/45 dark:bg-maybe/35'
+                          : 'bg-transparent'
                     return <span key={half} className={`min-w-0 flex-1 ${bg}`} />
                   })}
                 </div>
@@ -1483,12 +1513,12 @@ export default function MapApp() {
                   {dayLightBadge || ''}
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className={`block font-semibold ${GROUP_TEXT_SHADOW}`}>{groupLabel(group.id)}</span>
-                  <span className={`block text-xs text-muted ${GROUP_TEXT_SHADOW}`}>
+                  <span className={`block font-semibold text-ink ${GROUP_TEXT_SHADOW}`}>{groupLabel(group.id)}</span>
+                  <span className={`block text-xs text-ink ${GROUP_TEXT_SHADOW}`}>
                     {group.houses.toLocaleString('uk')} адрес · у кадрі {viewportCounts.get(group.id) || 0}
                   </span>
                 </span>
-                <span className={`text-xs font-semibold ${GROUP_TEXT_SHADOW} ${lit ? 'text-yes' : 'text-muted'}`}>
+                <span className={`text-xs font-semibold ${GROUP_TEXT_SHADOW} ${lit ? 'text-ink' : 'text-muted'}`}>
                   {lit ? 'світло' : statusAt(groupById, group.id, minute, scheduleDay) || '—'}
                 </span>
               </button>
@@ -1511,7 +1541,7 @@ export default function MapApp() {
                       ))}
                     </div>
                   ) : (
-                    <p className={`m-0 text-xs text-muted ${GROUP_TEXT_SHADOW}`}>Світла за графіком немає</p>
+                    <p className={`m-0 text-xs text-ink ${GROUP_TEXT_SHADOW}`}>Світла за графіком немає</p>
                   )}
                 </div>
               )}
@@ -1609,7 +1639,7 @@ export default function MapApp() {
                 min={0}
                 max={DAY_STEPS - 1}
                 value={horizonStep}
-                className="w-full"
+                className="w-full accent-ink"
                 onChange={(e) => onHorizonChange(Number(e.target.value))}
               />
               <button
