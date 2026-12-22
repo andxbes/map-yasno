@@ -200,6 +200,50 @@ function extendBounds(bounds: maplibre.LngLatBounds, geometry: Feature['geometry
   }
 }
 
+function LightFilterButton({ on, onToggle }: { on: boolean; onToggle: () => void }) {
+  return (
+    <button
+      type="button"
+      className={`inline-flex h-7 w-7 items-center justify-center rounded-md border cursor-pointer ${
+        on
+          ? 'border-amber-400/70 bg-amber-400/15 text-amber-400'
+          : 'border-line bg-surface text-muted'
+      }`}
+      title="Де є світло"
+      aria-label="Де є світло"
+      aria-pressed={on}
+      onClick={onToggle}
+    >
+      <svg viewBox="0 0 32 32" className="h-5 w-5" aria-hidden="true">
+        <path
+          d="M16 4.2c-4 0-7.2 3.15-7.2 7.05 0 2.45 1.25 4.6 3.2 5.85.5.32.85.8.85 1.35v.75h6.3v-.75c0-.55.35-1.03.85-1.35 1.95-1.25 3.2-3.4 3.2-5.85C23.2 7.35 20 4.2 16 4.2Z"
+          fill={on ? 'currentColor' : 'none'}
+          stroke="currentColor"
+          strokeWidth="1.7"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M12.9 20.2h6.2M13.4 22.1h5.2M14.1 24h3.8"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.7"
+          strokeLinecap="round"
+        />
+        {on ? <circle cx="16" cy="10.6" r="1.45" className="fill-amber-100" /> : null}
+        {on ? null : (
+          <path
+            d="M8 8.2 24 24.2"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+          />
+        )}
+      </svg>
+    </button>
+  )
+}
+
 function contrastOnHex(hex: string): string {
   const raw = String(hex || '').replace('#', '')
   if (raw.length < 6) return '#fffcf7'
@@ -1247,33 +1291,38 @@ export default function MapApp() {
         </div>
       </div>
       <header className="space-y-2 px-4 pb-2 pt-2">
-        <label className="flex flex-col gap-1">
+        <div className="flex flex-col gap-1">
           <span className="text-[11px] font-bold uppercase tracking-[0.06em] text-muted">Населений пункт</span>
-          <select
-            className="w-full rounded-[10px] border border-line bg-surface px-2.5 py-2 text-lg font-semibold"
-            value={activePlaceId}
-            onChange={(e) => focusPlace(e.target.value)}
-          >
-            {places.map((place) => (
-              <option key={place.id} value={place.id}>
-                {place.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        {activePlaceId ? (
-          <a
-            href={`/api/places/${encodeURIComponent(activePlaceId)}/groups.csv`}
-            download={`${activePlaceId}-groups.csv`}
-            className="inline-flex w-full items-center justify-center rounded-lg border border-line bg-surface px-2 py-1.5 text-sm font-semibold text-ink hover:bg-page"
-          >
-            CSV груп
-          </a>
-        ) : null}
-        <div className="flex gap-2">
+          <div className="flex items-center gap-3">
+            <select
+              aria-label="Населений пункт"
+              className="h-11 min-w-0 flex-1 rounded-[10px] border border-line bg-surface px-2.5 text-lg font-semibold"
+              value={activePlaceId}
+              onChange={(e) => focusPlace(e.target.value)}
+            >
+              {places.map((place) => (
+                <option key={place.id} value={place.id}>
+                  {place.label}
+                </option>
+              ))}
+            </select>
+            {activePlaceId ? (
+              <a
+                href={`/api/places/${encodeURIComponent(activePlaceId)}/groups.csv`}
+                download={`${activePlaceId}-groups.csv`}
+                title="CSV груп"
+                aria-label="CSV груп"
+                className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-[10px] border border-line bg-surface text-xs font-semibold text-ink hover:bg-page"
+              >
+                CSV
+              </a>
+            ) : null}
+          </div>
+        </div>
+        <div className="flex items-center gap-1.5">
           <button
             type="button"
-            className={`flex-1 rounded-lg border px-2 py-1.5 text-sm font-semibold ${
+            className={`rounded-md border px-2 py-0.5 text-xs font-semibold ${
               scheduleDay === 'today' ? 'border-ink bg-ink text-panel' : 'border-line bg-surface'
             }`}
             onClick={() => setScheduleDay('today')}
@@ -1283,7 +1332,7 @@ export default function MapApp() {
           <button
             type="button"
             disabled={!city.hasTomorrow}
-            className={`flex-1 rounded-lg border px-2 py-1.5 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-40 ${
+            className={`rounded-md border px-2 py-0.5 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-40 ${
               scheduleDay === 'tomorrow' ? 'border-ink bg-ink text-panel' : 'border-line bg-surface'
             }`}
             onClick={() => {
@@ -1293,31 +1342,32 @@ export default function MapApp() {
           >
             Завтра
           </button>
+          <p
+            className="m-0 min-w-0 flex-1 truncate text-right text-[11px] leading-4 text-muted"
+            title={
+              dayIso
+                ? `Графік на ${formatScheduleDay(dayIso)}${city.updatedAt ? ` · оновлено ${city.updatedAt}` : ''}`
+                : 'Графік: дата невідома'
+            }
+          >
+            {dayIso
+              ? `${formatScheduleDay(dayIso)}${
+                  city.updatedAt ? ` · ${String(city.updatedAt).trim().split(/\s+/).pop()}` : ''
+                }`
+              : 'дата невідома'}
+          </p>
         </div>
-        <p className="m-0 text-sm text-muted">
-          {dayIso
-            ? `Графік на ${formatScheduleDay(dayIso)}${city.updatedAt ? ` · оновлено ${city.updatedAt}` : ''}`
-            : 'Графік: дата невідома'}
-        </p>
       </header>
 
-      <div className="space-y-2 border-y border-line px-4 py-3">
-        <div className="flex items-center justify-between gap-2">
-          <label className="flex items-center gap-2 text-sm font-medium">
-            <input type="checkbox" checked={filterOn} onChange={(e) => setFilterOn(e.target.checked)} />
-            Де є світло
-          </label>
+      <div className="space-y-0.5 border-y border-line px-4 py-1.5">
+        <div className="flex items-center gap-1.5">
+          <LightFilterButton on={filterOn} onToggle={() => setFilterOn((value) => !value)} />
           <button
             type="button"
-            className="rounded-lg border border-line bg-surface px-2 py-1 text-sm font-semibold cursor-pointer"
-            onClick={jumpToNow}
-            title="До поточного часу"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-line text-lg font-bold leading-none cursor-pointer"
+            onClick={() => nudge(-1)}
+            aria-label="Раніше"
           >
-            {clockLabel(minute)}
-          </button>
-        </div>
-        <div className="flex items-center gap-2">
-          <button type="button" className="rounded-lg border border-line px-2 py-1 font-bold cursor-pointer" onClick={() => nudge(-1)}>
             −
           </button>
           <input
@@ -1326,15 +1376,28 @@ export default function MapApp() {
             max={DAY_STEPS - 1}
             step={1}
             value={horizonStep}
-            className="w-full"
+            className="h-4 min-w-0 flex-1"
             aria-label="Час на графіку"
             onChange={(e) => onHorizonChange(Number(e.target.value))}
           />
-          <button type="button" className="rounded-lg border border-line px-2 py-1 font-bold cursor-pointer" onClick={() => nudge(1)}>
+          <button
+            type="button"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-line text-lg font-bold leading-none cursor-pointer"
+            onClick={() => nudge(1)}
+            aria-label="Пізніше"
+          >
             +
           </button>
+          <button
+            type="button"
+            className="rounded-md border border-line bg-surface px-1.5 py-1 text-xs font-semibold cursor-pointer"
+            onClick={jumpToNow}
+            title="До поточного часу"
+          >
+            {clockLabel(minute)}
+          </button>
         </div>
-        <div className="flex justify-between text-xs text-muted">
+        <div className="flex justify-between text-[10px] leading-3 text-muted">
           <span>00:00</span>
           <span>{relativeLabel(minute, nowMinute())}</span>
           <span>23:50</span>
@@ -1507,9 +1570,10 @@ export default function MapApp() {
           </button>
 
           <div className="fixed inset-x-0 bottom-0 z-20 space-y-2 border-t border-line bg-dock p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] backdrop-blur md:hidden">
-            <div className="flex items-center gap-2">
+            <div className="flex items-stretch gap-3">
               <select
-                className="min-w-0 flex-1 rounded-[10px] border border-line bg-surface px-2.5 py-2 text-base font-semibold cursor-pointer"
+                aria-label="Населений пункт"
+                className="h-11 min-w-0 flex-1 rounded-[10px] border border-line bg-surface px-2.5 text-base font-semibold cursor-pointer"
                 value={activePlaceId}
                 onChange={(e) => focusPlace(e.target.value)}
               >
@@ -1523,14 +1587,21 @@ export default function MapApp() {
                 <a
                   href={`/api/places/${encodeURIComponent(activePlaceId)}/groups.csv`}
                   download={`${activePlaceId}-groups.csv`}
-                  className="shrink-0 rounded-[10px] border border-line bg-surface px-2.5 py-2 text-sm font-semibold text-ink"
+                  title="CSV груп"
+                  aria-label="CSV груп"
+                  className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-[10px] border border-line bg-surface text-xs font-semibold text-ink"
                 >
                   CSV
                 </a>
               ) : null}
             </div>
             <div className="flex items-center gap-2">
-              <button type="button" className="rounded-lg border border-line px-2 py-1 font-bold cursor-pointer" onClick={() => nudge(-1)}>
+              <button
+                type="button"
+                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-line text-xl font-bold leading-none cursor-pointer"
+                onClick={() => nudge(-1)}
+                aria-label="Раніше"
+              >
                 −
               </button>
               <input
@@ -1541,7 +1612,12 @@ export default function MapApp() {
                 className="w-full"
                 onChange={(e) => onHorizonChange(Number(e.target.value))}
               />
-              <button type="button" className="rounded-lg border border-line px-2 py-1 font-bold cursor-pointer" onClick={() => nudge(1)}>
+              <button
+                type="button"
+                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-line text-xl font-bold leading-none cursor-pointer"
+                onClick={() => nudge(1)}
+                aria-label="Пізніше"
+              >
                 +
               </button>
               <button type="button" className="rounded-lg border border-line px-2 py-1 text-sm font-semibold cursor-pointer" onClick={jumpToNow}>
