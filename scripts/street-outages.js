@@ -16,6 +16,7 @@ import {
   setOutageCache,
 } from '@/lib/db/index.ts'
 import { loadProjectEnvSync } from '@/lib/env.ts'
+import { envLimit, takeRateLimit } from '@/lib/rate-limit.ts'
 import { resolveSqlitePath } from '@/lib/paths.ts'
 import { dtekHttpsRequest } from './dtek-http.js'
 import { classifyDtekBlock, dtekBlockedError, looksLikeWafBody } from './dtek-waf.js'
@@ -704,6 +705,11 @@ export async function getStreetOutages(city, street) {
     error.status = 400
     throw error
   }
+  if (cityIn.length > 120 || streetIn.length > 120) {
+    const error = new Error('city or street is too long')
+    error.status = 400
+    throw error
+  }
 
   const key = cacheKey(cityIn, streetIn)
   let hit = cache.get(key)
@@ -725,6 +731,14 @@ export async function getStreetOutages(city, street) {
   }
 
   if (inflight.has(key)) return inflight.get(key)
+
+  const miss = takeRateLimit('street-outage-miss', envLimit('STREET_OUTAGE_MISS_LIMIT', 30))
+  if (!miss.ok) {
+    const error = new Error('too many live street requests')
+    error.status = 429
+    error.retryAfterSec = miss.retryAfterSec
+    throw error
+  }
 
   const job = (async () => {
     try {

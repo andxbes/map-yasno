@@ -804,7 +804,8 @@ export default function MapApp() {
           const item = gmap.get(id)
           const st = statusAt(gmap, id, m, day)
           const dim = selectedNow.size && !selectedNow.has(id) ? 'opacity-50' : ''
-          return `<div class="${dim}"><b style="color:${item?.color || '#111'}" title="${escapeHtml(id)}">${groupLabel(id)}</b> · ${st ? STATUS[st as keyof typeof STATUS] || st : 'немає слота'}</div>`
+          const statusText = st ? STATUS[st as keyof typeof STATUS] || st : 'немає слота'
+          return `<div class="${dim}"><b style="color:${item?.color || '#111'}" title="${escapeHtml(id)}">${escapeHtml(groupLabel(id))}</b> · ${escapeHtml(statusText)}</div>`
         })
         .join('')
       const multiNote = !isStreet && allGroups.length > 1 ? ' · кілька груп' : ''

@@ -78,7 +78,7 @@ SQLite створюється порожньою при першому стар�
 ## Адмінка (`/admin`)
 
 - Сторінки в `app/**/page.tsx` — Server Components (без `'use client'`); інтерактив у `components/admin/*`.
-- Пароль: `ADMIN_PASSWORD`. Після **5** невдалих спроб з IP — блок **10 хвилин**.
+- Пароль: `ADMIN_PASSWORD`. Після **5** невдалих спроб з IP — блок **10 хвилин**. Додатково загальний ліміт **20** невдалих логінів за 10 хвилин. `X-Forwarded-For` / `X-Real-IP` читаються лише при `TRUST_PROXY=1` (інакше клієнт міг би підмінити IP і обійти lockout). Без проксі всі прямі заходи йдуть у кошик `local`. Cookie сесії: `HttpOnly`, `SameSite=Strict`. `Secure` не ставимо, поки прод на HTTP.
 - Дашборд: авто-оновлення графіка; після **дампу груп** і після **зміни розкладу** завжди йде `map:build`. Якщо графік `unchanged`, build усе одно запускається, коли live-кліки змінили групи в SQLite (`meta.housesRevision` ≠ `meta.mapHousesRevision`); інакше build пропускається. Під час `map` — прогрес `N/M` НП + фаза OSM/join; рядок Overpass не затирає крок. Поки Overpass думає, CPU≈0 — норма. Кнопка «Побудувати карту» — ручний повний rebuild.
 - **База SQLite**: «Завантажити базу» / «Імпортувати базу» — локалка ↔ прод. Імпорт: magic + таблиці, `*.bak`, після заміни гасить «сирітські» `job_runs` зі статусом `running`, **переозброює** schedule-poll (`nudgeScheduleCron` — інакше `next_run_at` з прода лишається в минулому) і стартує `map:build`. Адмін-джоби крутяться через `node --experimental-strip-types` (без `tsx`).
 - `/admin/cookies` — статус / ручна вставка / `dump:cookies`. Куки в SQLite (`meta.dtekCookie`); при старті можуть бути порожні. Legacy `DTEK_COOKIE` з `.env.local` один раз мігрує в БД.
@@ -99,6 +99,7 @@ SQLite створюється порожньою при першому стар�
 - Клік по будинку/вулиці → попап (графік групи) + live `/api/street-outages`: чіпи аварійних/уточнень на вулиці, підсвітка цих будинків на карті (клік по чіпу → flyTo). Авто-кадр (`fitBounds`) лише після кліку по вулиці; клік по будинку камеру не рухає. Та сама live-відповідь оновлює групи вулиці в SQLite `houses` (по DTEK-аліасах, не затирає відому групу порожнім списком). Поки крутиться dump `houses`/`schedule`, запис пропускається — повтор на наступному кліку, зокрема з 10-хв кешу. Фарбування карти після цього чекає poll/`map:build`.
 - CSV груп НП: `GET /api/places/[id]/groups.csv` — `city,street,house,groups` з SQLite (усі адреси ДТЕК міста, не лише OSM-контури). Збирається в RAM на запит, файл на диск не пишеться; ETag/`housesRevision`, повтор без змін — 304.
 - Дані: `/api/city`, `/api/places/[id]`, `/api/places/[id]/groups.csv`, `/api/schedule-meta`.
+- Ліміти без логіна: `/api/street-outages` — `STREET_OUTAGE_RATE_LIMIT` (default 20/хв з IP) і `STREET_OUTAGE_MISS_LIMIT` (default 30 live-запитів до ДТЕК/хв). `/api/places/[id]` і CSV — `PLACE_RATE_LIMIT` (default 60/хв). Без `TRUST_PROXY` діють спільні стелі `STREET_OUTAGE_SHARED_RATE_LIMIT` (60) і `PLACE_SHARED_RATE_LIMIT` (180). Перевищення → `429` + `Retry-After`. `city`/`street` довші за 120 символів → `400`. Прострочений `street_outage_cache` чиститься при записі.
 
 ---
 
@@ -135,6 +136,8 @@ SQLite створюється порожньою при першому стар�
 | `PUBLIC_HOST` | адреса в браузері: localhost / домен / публічний IP (для лога URL) |
 | `PUBLIC_PORT` | зовнішній порт, якщо NAT ≠ `PORT` |
 | `ADMIN_PASSWORD`, `SQLITE_PATH`, `APP_TZ`, … | адмін, БД, годинник UI (куки ДТЕК — у SQLite) |
+| `TRUST_PROXY` | `1` лише якщо свій reverse-proxy перезаписує `X-Forwarded-For` |
+| `STREET_OUTAGE_RATE_LIMIT`, `STREET_OUTAGE_MISS_LIMIT`, `PLACE_RATE_LIMIT` | ліміти публічних API; без проксі див. `*_SHARED_RATE_LIMIT` |
 
 Приклад прод за NAT: `PORT=4173`, `HOST=0.0.0.0`, `PUBLIC_HOST=93.x.x.x`, `PUBLIC_PORT=1234` → в логу `http://93.x.x.x:1234`.
 

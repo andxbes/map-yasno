@@ -732,6 +732,8 @@ export function getOutageCache(key, db = getDb()) {
 }
 
 export function setOutageCache(key, payload, { ok = true, ttlMs = 600_000 } = {}, db = getDb()) {
+  const now = Date.now()
+  db.prepare('DELETE FROM street_outage_cache WHERE expires_at < ?').run(now)
   db.prepare(
     `INSERT INTO street_outage_cache (cache_key, payload_json, ok, expires_at)
      VALUES (?, ?, ?, ?)
@@ -739,7 +741,7 @@ export function setOutageCache(key, payload, { ok = true, ttlMs = 600_000 } = {}
        payload_json = excluded.payload_json,
        ok = excluded.ok,
        expires_at = excluded.expires_at`,
-  ).run(key, JSON.stringify(payload), ok ? 1 : 0, Date.now() + ttlMs)
+  ).run(key, JSON.stringify(payload), ok ? 1 : 0, now + ttlMs)
 }
 
 export function getAdminLockout(ip, db = getDb()) {
@@ -752,16 +754,16 @@ export function getAdminLockout(ip, db = getDb()) {
   )
 }
 
-export function recordAdminLoginFailure(ip, db = getDb()) {
+export function recordAdminLoginFailure(ip, db = getDb(), maxFails = 5) {
   const row = getAdminLockout(ip, db)
   const now = Date.now()
   if (row.locked_until && row.locked_until > now) return row
   const failCount = (row.fail_count || 0) + 1
-  const lockedUntil = failCount >= 5 ? now + 10 * 60 * 1000 : null
+  const lockedUntil = failCount >= maxFails ? now + 10 * 60 * 1000 : null
   db.prepare(
     `INSERT INTO admin_lockout (ip, fail_count, locked_until) VALUES (?, ?, ?)
      ON CONFLICT(ip) DO UPDATE SET fail_count = excluded.fail_count, locked_until = excluded.locked_until`,
-  ).run(ip, failCount >= 5 ? 0 : failCount, lockedUntil)
+  ).run(ip, failCount >= maxFails ? 0 : failCount, lockedUntil)
   return getAdminLockout(ip, db)
 }
 

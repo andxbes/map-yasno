@@ -51,7 +51,13 @@ export function parseCookies(header) {
   for (const part of String(header || '').split(';')) {
     const eq = part.indexOf('=')
     if (eq <= 0) continue
-    out[part.slice(0, eq).trim()] = decodeURIComponent(part.slice(eq + 1).trim())
+    const key = part.slice(0, eq).trim()
+    const raw = part.slice(eq + 1).trim()
+    try {
+      out[key] = decodeURIComponent(raw)
+    } catch {
+      out[key] = raw
+    }
   }
   return out
 }
@@ -62,23 +68,28 @@ export function isAdminRequest(request) {
 }
 
 export function adminCookieHeader(token) {
-  return `${COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${7 * 24 * 60 * 60}`
+  return `${COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${7 * 24 * 60 * 60}`
 }
 
 export function clearAdminCookieHeader() {
-  return `${COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`
+  return `${COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`
+}
+
+export function trustProxy() {
+  return process.env.TRUST_PROXY === '1'
 }
 
 export function clientIp(request) {
+  if (!trustProxy()) return 'local'
   const xf = request.headers.get('x-forwarded-for')
-  if (xf) return xf.split(',')[0].trim()
+  if (xf) return xf.split(',')[0].trim() || 'local'
   return request.headers.get('x-real-ip') || 'local'
 }
 
-export function checkLoginAllowed(ip) {
-  const db = getDb(resolveSqlitePath())
-  const row = getAdminLockout(ip, db)
-  const now = Date.now()
+const GLOBAL_LOCK_IP = '__global__'
+const GLOBAL_MAX_FAILS = 20
+
+function lockState(row, now) {
   if (row.locked_until && row.locked_until > now) {
     return {
       ok: false,
@@ -86,6 +97,17 @@ export function checkLoginAllowed(ip) {
       lockedUntil: row.locked_until,
     }
   }
+  return null
+}
+
+export function checkLoginAllowed(ip) {
+  const db = getDb(resolveSqlitePath())
+  const now = Date.now()
+  const globalLock = lockState(getAdminLockout(GLOBAL_LOCK_IP, db), now)
+  if (globalLock) return globalLock
+  const row = getAdminLockout(ip, db)
+  const ipLock = lockState(row, now)
+  if (ipLock) return ipLock
   return { ok: true, failCount: row.fail_count || 0 }
 }
 
@@ -103,11 +125,13 @@ export function attemptAdminLogin(ip, password) {
   const db = getDb(resolveSqlitePath())
   if (!match) {
     const row = recordAdminLoginFailure(ip, db)
-    if (row.locked_until && row.locked_until > Date.now()) {
+    const globalRow = recordAdminLoginFailure(GLOBAL_LOCK_IP, db, GLOBAL_MAX_FAILS)
+    const lockedUntil = Math.max(row.locked_until || 0, globalRow.locked_until || 0)
+    if (lockedUntil > Date.now()) {
       return {
         ok: false,
         locked: true,
-        retryAfterSec: Math.ceil((row.locked_until - Date.now()) / 1000),
+        retryAfterSec: Math.ceil((lockedUntil - Date.now()) / 1000),
       }
     }
     return {
