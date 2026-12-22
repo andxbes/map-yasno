@@ -267,13 +267,6 @@ function housesRecord(raw: StreetOutagesPayload['houses']): Record<string, LiveH
   return raw
 }
 
-function activeOutageRows(payload: StreetOutagesPayload | null) {
-  return Object.entries(housesRecord(payload?.houses))
-    .filter(([, row]) => row?.active)
-    .map(([house, row]) => ({ house, row }))
-    .sort((a, b) => String(a.house).localeCompare(String(b.house), 'uk', { numeric: true }))
-}
-
 function lookupLiveHouse(payload: StreetOutagesPayload | null, house: unknown) {
   const houses = housesRecord(payload?.houses)
   if (!payload || house == null || house === '') return null
@@ -284,6 +277,22 @@ function lookupLiveHouse(payload: StreetOutagesPayload | null, house: unknown) {
     if (normHouseClient(key) === want) return row
   }
   return null
+}
+
+function isStreetFeature(props: Record<string, unknown>) {
+  return props.kind === 'street' || !props.house
+}
+
+/** Group of the clicked polygon. A street click covers the whole street, not one segment group. */
+function clickedGroupId(props: Record<string, unknown>) {
+  if (isStreetFeature(props)) return ''
+  return String(props.group || '')
+}
+
+function rowHasGroup(row: LiveHouseRow | null | undefined, groupId: string) {
+  if (!groupId) return true
+  const groups = Array.isArray(row?.groups) ? row.groups.map(String) : []
+  return groups.includes(groupId)
 }
 
 export default function MapApp() {
@@ -301,6 +310,7 @@ export default function MapApp() {
     ((feature: Feature, lngLat: maplibre.LngLatLike) => void) | null
   >(null)
   const selectedRef = useRef(new Set<string>())
+  const filterOnRef = useRef(true)
   const scheduleDayRef = useRef<'today' | 'tomorrow'>('today')
   const followNowRef = useRef(true)
   const selectedMinuteRef = useRef(0)
@@ -349,6 +359,7 @@ export default function MapApp() {
         : selectedMinute
 
   selectedRef.current = selected
+  filterOnRef.current = filterOn
   scheduleDayRef.current = scheduleDay
   followNowRef.current = followNow
   selectedMinuteRef.current = selectedMinute
@@ -488,6 +499,12 @@ export default function MapApp() {
       } else if (id === 'buildings-line' || id === 'streets-outline') {
         map.setPaintProperty(id, 'line-color', color as never)
       }
+    }
+    // Live outage overlay sits above the schedule layers and must obey the same
+    // "Де є світло" / selected-group filter, otherwise hidden houses pop back in.
+    for (const id of ['outage-hl-fill', 'outage-hl-line', 'outage-hl-dot', 'outage-hl-text']) {
+      if (!map.getLayer(id)) continue
+      map.setFilter(id, filter as maplibre.FilterSpecification)
     }
   }, [filterOn, groupById, groups, minute, scheduleDay, selected])
 
@@ -711,7 +728,33 @@ export default function MapApp() {
       }
     }
 
-    const paintOutageHighlight = (payload: StreetOutagesPayload, placeId: unknown) => {
+    const scheduleMinuteNow = () => {
+      const day = scheduleDayRef.current
+      return day === 'tomorrow'
+        ? snapMinute(selectedMinuteRef.current)
+        : followNowRef.current
+          ? nowMinute()
+          : selectedMinuteRef.current
+    }
+
+    const featureShownOnMap = (feature: Feature) => {
+      const group = String(feature.properties?.group || '')
+      if (!group) return false
+      if (selectedRef.current.size && !selectedRef.current.has(group)) return false
+      if (
+        filterOnRef.current &&
+        !groupIsLit(groupByIdRef.current, group, scheduleMinuteNow(), scheduleDayRef.current)
+      ) {
+        return false
+      }
+      return true
+    }
+
+    const paintOutageHighlight = (
+      payload: StreetOutagesPayload,
+      placeId: unknown,
+      groupId: string,
+    ) => {
       if (!map.getSource('outage-hl')) return [] as Feature[]
       const aliases = new Set((payload.aliases || []).map((name) => String(name)))
       const activeHouses = new Set<string>()
@@ -728,6 +771,8 @@ export default function MapApp() {
         const props = feature.properties || {}
         if (props.kind === 'street') return false
         if (placeId && props.placeId && props.placeId !== placeId) return false
+        if (groupId && String(props.group || '') !== groupId) return false
+        if (!featureShownOnMap(feature)) return false
         if (!aliases.has(String(props.street || ''))) return false
         return activeHouses.has(normHouseClient(props.house))
       })
@@ -751,7 +796,7 @@ export default function MapApp() {
           labels.push({
             type: 'Feature',
             geometry: { type: 'Point', coordinates: [center.lng, center.lat] } as never,
-            properties: { house },
+            properties: { house, group: String(feature.properties?.group || '') },
           })
         }
       }
@@ -792,6 +837,28 @@ export default function MapApp() {
       'appearance-none cursor-pointer rounded-md border border-red-600 bg-surface px-1.5 py-0.5 text-xs font-semibold text-red-700 hover:bg-page dark:border-red-400 dark:text-red-200'
     const liveChipOff = `${liveChip} cursor-default border-dashed opacity-70 hover:bg-surface`
 
+    const houseMappedOnStreet = (
+      payload: StreetOutagesPayload,
+      house: unknown,
+      placeId: unknown,
+      groupId: string,
+    ) => {
+      const aliases = new Set((payload.aliases || []).map((name) => String(name)))
+      const want = normHouseClient(house)
+      if (!want || !aliases.size) return false
+      for (const pack of placeCache.current.values()) {
+        for (const feature of pack.features) {
+          const props = feature.properties || {}
+          if (props.kind === 'street') continue
+          if (placeId && props.placeId && props.placeId !== placeId) continue
+          if (groupId && String(props.group || '') !== groupId) continue
+          if (!aliases.has(String(props.street || ''))) continue
+          if (normHouseClient(props.house) === want) return true
+        }
+      }
+      return false
+    }
+
     const liveOutageHtml = (
       payload: StreetOutagesPayload | null,
       props: Record<string, unknown>,
@@ -801,7 +868,24 @@ export default function MapApp() {
       if (opts.error) return `<div class="${liveBoxErr}">${escapeHtml(opts.error)}</div>`
       if (!payload) return ''
       const houseRow = props.house ? lookupLiveHouse(payload, props.house) : null
-      const active = activeOutageRows(payload)
+      const streetClick = isStreetFeature(props)
+      const groupId = clickedGroupId(props)
+      const streetRows = Object.entries(housesRecord(payload.houses)).filter(([, row]) =>
+        rowHasGroup(row, groupId),
+      )
+      const active = streetRows
+        .filter(([, row]) => row?.active)
+        .map(([house, row]) => ({ house, row }))
+        .filter(({ house }) => {
+          const key = normHouseClient(house)
+          if (outageHouseIndexRef.current.has(key)) return true
+          // Street click keeps every live house in the list, including one hidden
+          // by «Де є світло». A house click stays within the clicked group and
+          // drops houses that are on the map but currently hidden.
+          if (streetClick) return true
+          return !houseMappedOnStreet(payload, house, props.placeId, groupId)
+        })
+        .sort((a, b) => String(a.house).localeCompare(String(b.house), 'uk', { numeric: true }))
       const parts: string[] = []
       if (houseRow?.active) {
         parts.push(
@@ -824,13 +908,17 @@ export default function MapApp() {
             const onMap = outageHouseIndexRef.current.has(normHouseClient(house))
             const title = escapeHtml(row.subType || 'уточнення')
             const cls = onMap ? liveChip : liveChipOff
-            const tip = onMap ? title : `${title} (немає контуру на карті)`
+            const tip = onMap
+              ? title
+              : streetClick
+                ? `${title} (зараз не видно на карті)`
+                : `${title} (немає контуру на карті)`
             return `<button type="button" class="${cls}" data-outage-house="${escapeHtml(house)}" title="${tip}">${escapeHtml(house)}</button>`
           })
           .join('')
         parts.push(
           `<div class="${liveBoxHouses}">` +
-            `<div class="${liveTitle}">Аварійні / уточнення на вулиці</div>` +
+            `<div class="${liveTitle}">${streetClick ? 'Аварійні / уточнення на вулиці' : 'Аварійні / уточнення цієї групи на вулиці'}</div>` +
             `<div class="mt-1.5 flex max-h-40 flex-wrap gap-1 overflow-x-hidden overflow-y-auto">${chips}</div>` +
             `</div>`,
         )
@@ -839,22 +927,29 @@ export default function MapApp() {
         ? ` · ДТЕК ${escapeHtml(payload.updateTimestamp)}`
         : ''
       const cache = payload.cached ? ' · кеш' : ''
-      parts.push(
-        `<div class="${liveSub}">На вулиці live: ${payload.activeCount || 0} з ${payload.houseCount || 0}${stamp}${cache}</div>`,
-      )
+      const groupActive = streetRows.filter(([, row]) => row?.active).length
+      const liveLabel = streetClick
+        ? `На вулиці live: ${payload.activeCount || 0} з ${payload.houseCount || 0}`
+        : `У групі live: ${groupActive} з ${streetRows.length}`
+      parts.push(`<div class="${liveSub}">${liveLabel}${stamp}${cache}</div>`)
       return parts.join('')
     }
 
-    const popupBaseHtml = (feature: Feature, liveBlock = '') => {
+    const popupBaseHtml = (feature: Feature, liveBlock = '', liveGroups?: string[] | null) => {
       const props = feature.properties || {}
       const isStreet = props.kind === 'street' || !props.house
+      const mappedGroups = Array.isArray(props.groups)
+        ? props.groups.map(String)
+        : String(props.groups || props.group || '')
+            .split('|')
+            .filter(Boolean)
+      // Map polygons keep the groups from the last map:build. Live getHomeNum
+      // is what the house belongs to right now, including a second queue.
       const allGroups = isStreet
         ? [props.group].filter(Boolean).map(String)
-        : Array.isArray(props.groups)
-          ? props.groups.map(String)
-          : String(props.groups || props.group || '')
-              .split('|')
-              .filter(Boolean)
+        : liveGroups?.length
+          ? liveGroups.map(String)
+          : mappedGroups
       const selectedNow = selectedRef.current
       const groupsOrdered = selectedNow.size
         ? [
@@ -927,8 +1022,9 @@ export default function MapApp() {
             popup.setHTML(popupBaseHtml(feature, liveOutageHtml(null, props, { error: message })))
             return
           }
-          const highlighted = paintOutageHighlight(data, props.placeId)
-          popup.setHTML(popupBaseHtml(feature, liveOutageHtml(data, props)))
+          const highlighted = paintOutageHighlight(data, props.placeId, clickedGroupId(props))
+          const liveRow = props.house ? lookupLiveHouse(data, props.house) : null
+          popup.setHTML(popupBaseHtml(feature, liveOutageHtml(data, props), liveRow?.groups))
           // Only auto-frame when the click was on the street itself. House clicks
           // must stay put — fitting all street outages yank you down a long avenue.
           if (highlighted.length && (props.kind === 'street' || !props.house)) {
