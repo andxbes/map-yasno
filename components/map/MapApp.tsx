@@ -74,6 +74,15 @@ type PlacePack = {
 
 type LoadPhase = 'manifest' | 'basemap' | 'places' | 'ready'
 
+/** MapLibre compact attribution starts expanded (`compact-show`); keep only the “i” until click. */
+function collapseCompactAttribution(map: MapLibreMap) {
+  const el = map.getContainer().querySelector('.maplibregl-ctrl-attrib')
+  if (!el || el.classList.contains('maplibregl-attrib-empty')) return false
+  el.classList.add('maplibregl-compact')
+  el.classList.remove('maplibregl-compact-show')
+  return true
+}
+
 const LOAD_PHASE_HINT: Record<LoadPhase, string> = {
   manifest: 'Маніфест…',
   basemap: 'Підложка карти…',
@@ -478,10 +487,17 @@ export default function MapApp() {
       style: basemapUrl,
       center: [34.61, 48.52],
       zoom: 12,
-      attributionControl: true,
+      attributionControl: { compact: true },
     })
     map.addControl(new maplibre.NavigationControl({ visualizePitch: true }), 'top-right')
     mapRef.current = map
+    let attribCollapsed = false
+    const collapseAttribOnce = () => {
+      if (attribCollapsed) return
+      if (collapseCompactAttribution(map)) attribCollapsed = true
+    }
+    collapseAttribOnce()
+    map.on('sourcedata', collapseAttribOnce)
 
     const hideBasemapBuildings = () => {
       for (const layer of map.getStyle().layers || []) {
@@ -859,6 +875,7 @@ export default function MapApp() {
 
     map.on('load', () => {
       hideBasemapBuildings()
+      collapseAttribOnce()
       setStyleLoaded(true)
       setLoadPhase((phase) => (phase === 'ready' || phase === 'places' ? phase : 'basemap'))
     })
@@ -926,6 +943,7 @@ export default function MapApp() {
     return () => {
       window.removeEventListener(THEME_EVENT, onThemeChange)
       document.removeEventListener('click', onDocClick)
+      map.off('sourcedata', collapseAttribOnce)
       showFeaturePopupRef.current = null
       installOverlaysRef.current = null
       clearOutageHighlight()
