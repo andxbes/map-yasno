@@ -57,20 +57,20 @@ nano .env.local
 # === на ПК ===
 npm ci
 npm run build
-# скопіюй на приставку: .next/  package.json  package-lock.json  next.config.js
+# скопіюй на приставку: .next/  package.json  package-lock.json  ecosystem.config.cjs  next.config.js
 # public/  app/  components/  lib/  scripts/  config/  data/  .env.local
 # (або rsync усього репо ПІСЛЯ build, без node_modules)
 
 # === на приставці (ubuntu proot) ===
 cd ~/map-yasno
 rm -rf node_modules
-npm ci --omit=dev
+npm install --omit=dev
 # better-sqlite3@12.6.2 (як situation-in-the-city). Prebuild linux-arm немає — node-gyp:
 apt install -y build-essential python3 libstdc++6 libatomic1
 npm_config_build_from_source=true npm rebuild better-sqlite3
 ls -la node_modules/better-sqlite3/build/Release/better_sqlite3.node
 node -e "require('better-sqlite3'); console.log('ok')"
-npm start
+npm run start:prod:fg
 ```
 
 
@@ -97,8 +97,8 @@ proot-distro login ubuntu -- bash -c "
             sleep 30; \
         done && \
         echo 'git pull successful, continuing...' && \
-        npm ci --omit=dev && \
-        npm start;
+        npm install --omit=dev && \
+        npm run start:prod:fg;
 "
 # На ARM32: .next і data/ підкладай з ПК (див. вище). Не npm run build / map:refresh на боксі.
 ```

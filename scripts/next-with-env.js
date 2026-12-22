@@ -2,18 +2,20 @@
 /**
  * Load .env.local then run next dev|start.
  * Plain Node (no tsx) — needed on arm32 boxes where esbuild/tsx SIGSEGV.
+ * Next runs in this process so PM2 cluster and max_memory_restart see its RSS.
  *
  * PORT — listen port (default 4173)
  * HOST — listen address (default 127.0.0.1; set 0.0.0.0 for LAN/public)
  * PUBLIC_HOST — hostname/IP people open in the browser (log URL)
  * PUBLIC_PORT — external port if NAT ≠ PORT (optional)
  */
-import { spawn } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const require = createRequire(import.meta.url)
 
 function loadEnvLocal(root) {
   const filePath = path.join(root, '.env.local')
@@ -59,13 +61,5 @@ const url = `http://${displayHost}:${displayPort}`
 console.log(`map-yasno: ${mode} · listen ${host}:${port} · open ${url}`)
 
 const nextCli = path.join(ROOT, 'node_modules', 'next', 'dist', 'bin', 'next')
-const child = spawn(process.execPath, [nextCli, mode, '-H', host, '-p', port], {
-  cwd: ROOT,
-  env: process.env,
-  stdio: 'inherit',
-})
-
-child.on('exit', (code, signal) => {
-  if (signal) process.kill(process.pid, signal)
-  process.exit(code ?? 1)
-})
+process.argv = [process.execPath, nextCli, mode, '-H', host, '-p', port]
+require(nextCli)

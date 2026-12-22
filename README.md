@@ -19,9 +19,11 @@
 cp .env.example .env.local   # ADMIN_PASSWORD, SQLITE_PATH, PORT, PUBLIC_HOST, …
 npm install
 npm run build && npm start   # або: npm run dev
+# прод із рестартом: npm run start:prod  — PM2 cluster у фоні, 1 процес, таблиця статусу, рестарт після падіння і при RSS > 512M
+# статус: npm run status ; стоп: npm run stop ; перезапуск: npm run restart ; логи: npx pm2 logs map-yasno
 ```
 
-**ARM32 (TV-бокс / Termux proot):** Next-білд на ПК, на приставку `npm ci --omit=dev` + `.next` (див. [termux.md](termux.md)). CLI-скрипти — `node --experimental-strip-types` (без `tsx`/esbuild).
+**ARM32 (TV-бокс / Termux proot):** Next-білд на ПК, на приставку `npm install --omit=dev` + `.next` (див. [termux.md](termux.md)). CLI-скрипти — `node --experimental-strip-types` (без `tsx`/esbuild). Прод стартує через `npm run start:prod`: `pm2 start` піднімає daemon, друкує таблицю cluster і звільняє консоль. Cluster на **1** процес (SQLite і schedule-poll не можна множити), `autorestart`, `max_memory_restart: 512M` (важкі dump/`map:build` крутяться в окремому процесі). Boot-скрипт приставки лишає процес на передньому плані через `npm run start:prod:fg` (`pm2-runtime`), інакше вихід із `proot` гасить daemon. `package-lock.json` у git не комітиться, тому на боксі після `git pull` саме `npm install --omit=dev`, не `npm ci`.
 
 `next-env.d.ts` генерує Next.js під час `dev`/`build`/`start` і в git не зберігається: `next dev` пише шляхи `.next/dev/types`, а `build`/`start` — `.next/types`. Якщо на боксі файл ще відстежується і вже змінений, перед `git pull` скинь його: `git checkout -- next-env.d.ts`.
 
@@ -69,6 +71,11 @@ SQLite створюється порожньою при першому стар�
 | Script | Що робить |
 |--------|-----------|
 | `npm run dev` / `build` / `start` | Next.js; `PORT` + опційно `HOST` / `PUBLIC_HOST` / `PUBLIC_PORT` з `.env.local` |
+| `npm run start:prod` | `pm2 start`: cluster, 1 процес, таблиця статусу, консоль вільна; рестарт при падінні та при RSS понад 512M |
+| `npm run start:prod:fg` | `pm2-runtime` на передньому плані — для boot-скрипта, який не має завершувати сесію |
+| `npm run status` | `pm2 status`: таблиця процесу, режим cluster, pid, памʼять, лічильник рестартів |
+| `npm run stop` | `pm2 stop map-yasno` |
+| `npm run restart` | `pm2 restart map-yasno` |
 | `npm run map` | alias на `start` |
 | `npm run dump:*` / `map:build` | внутрішні воркери (їх викликає адмінка / cron через `lib/jobs`) |
 | `npm run clean:data` | прибрати сміття в `data/` |
