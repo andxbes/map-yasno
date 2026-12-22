@@ -9,7 +9,7 @@
  * highway+name matched to DTEK street names — covers villages with few footprints.
  */
 
-import { access, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { access, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { getDb, getHousesRevision, getScheduleBundle, listAddresses, setMapHousesRevision } from '@/lib/db/index.ts'
@@ -22,6 +22,7 @@ import {
   osmStreetsFile,
   resolvePlaces,
 } from './places.js'
+import { ensureUkrainePbf, extractPlaceFromPbf } from './osm-pbf.js'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 loadProjectEnvSync()
@@ -88,30 +89,176 @@ function armCapacityCooldown(reason) {
   }
 }
 
-function overpassFilter(place, selectors) {
-  if (Number.isFinite(place.osm.areaId)) {
-    const parts = selectors.map((sel) => `${sel}(area.a);`).join('')
-    return `[out:json][timeout:180];area(${place.osm.areaId})->.a;(${parts});out geom;`
+/** Public Overpass chokes on a whole-city dump — split large bboxes into tiles. */
+const OVERPASS_TILE_DEG = Number(process.env.OVERPASS_TILE_DEG || 0.12)
+const OVERPASS_TILE_MIN_DEG = 0.03
+const BUILDING_SELECTOR = 'way["building"]["addr:housenumber"]'
+const STREET_SELECTOR = 'way["highway"]["name"]'
+const placeBboxCache = new Map()
+
+function osmObjectFromAreaId(areaId) {
+  if (areaId >= 3_600_000_000) return { type: 'rel', id: areaId - 3_600_000_000 }
+  if (areaId >= 2_400_000_000) return { type: 'way', id: areaId - 2_400_000_000 }
+  return { type: 'rel', id: areaId }
+}
+
+function bboxSpanDeg(bbox) {
+  return Math.max(bbox[2] - bbox[0], bbox[3] - bbox[1])
+}
+
+function splitBboxGrid(bbox, maxSpan) {
+  const [west, south, east, north] = bbox
+  const cols = Math.max(1, Math.ceil((east - west) / maxSpan))
+  const rows = Math.max(1, Math.ceil((north - south) / maxSpan))
+  const tiles = []
+  for (let row = 0; row < rows; row += 1) {
+    for (let col = 0; col < cols; col += 1) {
+      tiles.push([
+        west + ((east - west) * col) / cols,
+        south + ((north - south) * row) / rows,
+        west + ((east - west) * (col + 1)) / cols,
+        south + ((north - south) * (row + 1)) / rows,
+      ])
+    }
   }
-  const [west, south, east, north] = place.osm.bbox
-  const parts = selectors.map((sel) => `${sel}(${south},${west},${north},${east});`).join('')
-  return `[out:json][timeout:180];(${parts});out geom;`
+  return tiles
 }
 
-function buildingsQuery(place) {
-  return overpassFilter(place, ['way["building"]["addr:housenumber"]'])
+function quarterBbox(bbox) {
+  const [west, south, east, north] = bbox
+  const midX = (west + east) / 2
+  const midY = (south + north) / 2
+  return [
+    [west, south, midX, midY],
+    [midX, south, east, midY],
+    [west, midY, midX, north],
+    [midX, midY, east, north],
+  ]
 }
 
-function streetsQuery(place) {
-  return overpassFilter(place, ['way["highway"]["name"]'])
+function overpassTileQuery(place, selector, bbox) {
+  const [west, south, east, north] = bbox
+  const clip = `(${south},${west},${north},${east})`
+  if (Number.isFinite(place.osm.areaId)) {
+    return `[out:json][timeout:90];area(${place.osm.areaId})->.a;(${selector}(area.a)${clip};);out geom;`
+  }
+  return `[out:json][timeout:90];(${selector}${clip};);out geom;`
 }
 
-/** One round-trip per place when both caches are missing. */
-function combinedOsmQuery(place) {
-  return overpassFilter(place, [
-    'way["building"]["addr:housenumber"]',
-    'way["highway"]["name"]',
-  ])
+function mergeOsmElements(chunks) {
+  const byKey = new Map()
+  for (const element of chunks.flat()) {
+    if (!element || element.id == null) continue
+    byKey.set(`${element.type || 'way'}/${element.id}`, element)
+  }
+  return [...byKey.values()]
+}
+
+async function fetchNominatimBbox(place) {
+  const osm = osmObjectFromAreaId(place.osm.areaId)
+  const osmId = `${osm.type === 'rel' ? 'R' : osm.type === 'way' ? 'W' : 'N'}${osm.id}`
+  const url = `https://nominatim.openstreetmap.org/lookup?osm_ids=${osmId}&format=json`
+  progressDetail(`bbox Nominatim ${osmId}`)
+  const response = await fetch(url, {
+    headers: {
+      'User-Agent': 'map-yasno/0.1 (local map build)',
+      Accept: 'application/json',
+    },
+    signal: AbortSignal.timeout(30_000),
+  })
+  if (!response.ok) throw new Error(`Nominatim HTTP ${response.status} for ${place.id}`)
+  const rows = await response.json()
+  const box = rows?.[0]?.boundingbox
+  if (!Array.isArray(box) || box.length < 4) {
+    throw new Error(`Nominatim returned no bbox for ${place.id}`)
+  }
+  const south = Number(box[0])
+  const north = Number(box[1])
+  const west = Number(box[2])
+  const east = Number(box[3])
+  if (![west, south, east, north].every(Number.isFinite)) {
+    throw new Error(`Nominatim bbox is invalid for ${place.id}`)
+  }
+  return [west, south, east, north]
+}
+
+async function resolvePlaceBbox(place) {
+  if (placeBboxCache.has(place.id)) return placeBboxCache.get(place.id)
+  let bbox
+  if (Array.isArray(place.osm?.bbox) && place.osm.bbox.length === 4) {
+    bbox = place.osm.bbox.map(Number)
+  } else if (Number.isFinite(place.osm?.areaId)) {
+    try {
+      bbox = await fetchNominatimBbox(place)
+    } catch (error) {
+      console.warn(`osm: Nominatim bbox failed for ${place.id} (${error.message || error}) — Overpass`)
+      const osm = osmObjectFromAreaId(place.osm.areaId)
+      const query = `[out:json][timeout:30];${osm.type}(${osm.id});out bb;`
+      progressDetail(`bbox ${osm.type} ${osm.id}`)
+      const { parsed } = await fetchOverpass(query)
+      const bounds = parsed.elements?.[0]?.bounds
+      if (!bounds) throw new Error(`Overpass returned no bbox for ${place.id}`)
+      bbox = [bounds.minlon, bounds.minlat, bounds.maxlon, bounds.maxlat]
+    }
+  } else {
+    throw new Error(`place ${place.id}: need osm.areaId or osm.bbox`)
+  }
+  placeBboxCache.set(place.id, bbox)
+  return bbox
+}
+
+async function fetchOsmTile(place, selector, bbox, kind, depth = 0) {
+  const cached = await readTileCache(place, kind, bbox)
+  if (cached) {
+    progressDetail(`${kind} плитка з кешу ${cached.elements.length}`)
+    return cached
+  }
+  try {
+    const { parsed, host } = await fetchOverpass(overpassTileQuery(place, selector, bbox), {
+      allowEmpty: true,
+    })
+    const elements = parsed.elements || []
+    await writeTileCache(place, kind, bbox, elements, host)
+    return { elements, host }
+  } catch (error) {
+    // 502/capacity is a busy public mirror, not a too-large tile — splitting would stampede Overpass.
+    if (
+      isCapacityOverpassError(error) ||
+      bboxSpanDeg(bbox) <= OVERPASS_TILE_MIN_DEG ||
+      depth >= 4
+    ) {
+      throw error
+    }
+    console.warn(
+      `osm: ${place.id} ${kind} tile failed (${error.message || error}) — split ${bboxSpanDeg(bbox).toFixed(3)}°`,
+    )
+    const parts = quarterBbox(bbox)
+    const chunks = []
+    let host = null
+    for (let i = 0; i < parts.length; i += 1) {
+      progressDetail(`${kind} підплитка ${i + 1}/4`)
+      const part = await fetchOsmTile(place, selector, parts[i], kind, depth + 1)
+      chunks.push(part.elements)
+      host = part.host || host
+    }
+    const elements = mergeOsmElements(chunks)
+    await writeTileCache(place, kind, bbox, elements, host)
+    return { elements, host }
+  }
+}
+
+async function fetchOsmKind(place, selector, kind) {
+  const bbox = await resolvePlaceBbox(place)
+  const tiles = splitBboxGrid(bbox, OVERPASS_TILE_DEG)
+  const chunks = []
+  let host = null
+  for (let i = 0; i < tiles.length; i += 1) {
+    progressDetail(`${kind} плитка ${i + 1}/${tiles.length}`)
+    const tile = await fetchOsmTile(place, selector, tiles[i], kind)
+    chunks.push(tile.elements)
+    host = tile.host || host
+  }
+  return { elements: mergeOsmElements(chunks), host, tiles: tiles.length }
 }
 
 function roundCoord(value) {
@@ -126,8 +273,50 @@ function isRetryableOverpassError(error) {
     error.name === 'AbortError' ||
     error.code === 'ECONNRESET' ||
     error.code === 'ETIMEDOUT' ||
-    /did not return JSON|queue is full|Gateway Timeout|capacity/i.test(String(error.message || ''))
+    /did not return JSON|queue is full|Gateway Timeout|capacity|remark/i.test(String(error.message || ''))
   )
+}
+
+function isCapacityOverpassError(error) {
+  const message = String(error?.message || '')
+  if (/remark/i.test(message)) return false
+  return (
+    error?.status === 429 ||
+    error?.status === 502 ||
+    error?.status === 503 ||
+    error?.status === 504 ||
+    isCapacityMessage(message) ||
+    /did not return JSON|Gateway Timeout|capacity/i.test(message)
+  )
+}
+
+function tileCachePath(place, kind, bbox) {
+  const key = bbox.map((value) => Number(value).toFixed(5)).join('_')
+  return path.join(ROOT, 'data', 'osm-tiles', place.id, kind, `${key}.json`)
+}
+
+async function readTileCache(place, kind, bbox) {
+  const full = tileCachePath(place, kind, bbox)
+  try {
+    const parsed = JSON.parse(await readFile(full, 'utf8'))
+    if (!Array.isArray(parsed.elements) || parsed.remark) return null
+    return { elements: parsed.elements, host: parsed.host || 'tile-cache' }
+  } catch {
+    return null
+  }
+}
+
+async function writeTileCache(place, kind, bbox, elements, host) {
+  const full = tileCachePath(place, kind, bbox)
+  await mkdir(path.dirname(full), { recursive: true })
+  const payload = JSON.stringify({ elements, host: host || null })
+  const partial = `${full}.part`
+  await writeFile(partial, payload)
+  await rename(partial, full)
+}
+
+async function clearTileCache(place, kind) {
+  await rm(path.join(ROOT, 'data', 'osm-tiles', place.id, kind), { recursive: true, force: true })
 }
 
 async function fetchOverpass(query, { allowEmpty = false } = {}) {
@@ -187,11 +376,18 @@ async function fetchOverpass(query, { allowEmpty = false } = {}) {
         console.warn(`osm: ${error.message}`)
         continue
       }
+      if (parsed.remark) {
+        const error = new Error(`Overpass remark (${host}): ${parsed.remark}`)
+        error.status = 502
+        lastError = error
+        console.warn(`osm: ${error.message}`)
+        continue
+      }
       if (!Array.isArray(parsed.elements)) {
-        throw new Error(parsed.remark || `Overpass returned no elements (${host})`)
+        throw new Error(`Overpass returned no elements (${host})`)
       }
       if (!parsed.elements.length && !allowEmpty) {
-        throw new Error(parsed.remark || `Overpass returned no elements (${host})`)
+        throw new Error(`Overpass returned no elements (${host})`)
       }
       return { text, parsed, host }
     } catch (error) {
@@ -373,21 +569,10 @@ function bufferLine(coords, radiusM = 32) {
   return ring
 }
 
-function splitOsmElements(elements) {
-  const buildings = []
-  const streets = []
-  for (const element of elements || []) {
-    const tags = element.tags || {}
-    if (tags.building && tags['addr:housenumber']) buildings.push(element)
-    if (tags.highway && tags.name) streets.push(element)
-  }
-  return { buildings, streets }
-}
-
 /**
- * Download OSM caches for a place. Uses one combined Overpass query when both
- * files are missing (half the load). On failure does NOT write empty cache
- * (so the next build can retry); this run continues with in-memory empty OSM.
+ * Fill missing OSM caches. Prefer a local Geofabrik PBF extract; Overpass tiles
+ * stay as fallback. On failure does NOT write empty cache (so the next build
+ * can retry); this run continues with in-memory empty OSM.
  */
 async function ensureOsmFiles(place) {
   const buildingsPath = path.resolve(ROOT, osmBuildingsFile(place))
@@ -398,58 +583,66 @@ async function ensureOsmFiles(place) {
     return { buildingsPath, streetsPath, buildingsOsm: null, streetsOsm: null }
   }
 
-  const download = async (kind, query) => {
-    progressDetail(`download ${kind}`)
-    try {
-      const { parsed, host } = await fetchOverpass(query, { allowEmpty: true })
-      return { elements: parsed.elements || [], host }
-    } catch (error) {
-      console.warn(
-        `osm: giving up on ${place.id} ${kind} (${error.message || error}) — no cache written, retry later`,
-      )
-      return { elements: null, host: null }
-    }
-  }
-
   /** @type {{ elements?: unknown[] } | null} */
   let buildingsOsm = null
   /** @type {{ elements?: unknown[] } | null} */
   let streetsOsm = null
 
-  if (needBuildings && needStreets) {
-    progressDetail('Overpass buildings+streets')
-    try {
-      const { parsed, host } = await fetchOverpass(combinedOsmQuery(place), { allowEmpty: true })
-      const split = splitOsmElements(parsed.elements)
-      await writeOsmJson(buildingsPath, split.buildings)
-      await writeOsmJson(streetsPath, split.streets)
-      console.log(
-        `osm: wrote buildings=${split.buildings.length} streets=${split.streets.length} from ${host}`,
-      )
-    } catch (error) {
-      console.warn(
-        `osm: combined fetch failed for ${place.id} (${error.message || error}) — leave caches missing`,
-      )
-      buildingsOsm = { elements: [] }
-      streetsOsm = { elements: [] }
+  try {
+    progressDetail('extract PBF')
+    const pbfFile = await ensureUkrainePbf({
+      onProgress: (line) => progressDetail(line),
+    })
+    const bbox = await resolvePlaceBbox(place)
+    const extracted = await extractPlaceFromPbf(pbfFile, bbox, {
+      buildings: needBuildings,
+      streets: needStreets,
+      onProgress: (line) => progressDetail(line),
+    })
+    if (needBuildings) {
+      await writeOsmJson(buildingsPath, extracted.buildings)
+      await clearTileCache(place, 'buildings')
+      console.log(`osm: wrote ${extracted.buildings.length} buildings from PBF`)
+    }
+    if (needStreets) {
+      await writeOsmJson(streetsPath, extracted.streets)
+      await clearTileCache(place, 'streets')
+      console.log(`osm: wrote ${extracted.streets.length} streets from PBF`)
     }
     return { buildingsPath, streetsPath, buildingsOsm, streetsOsm }
+  } catch (error) {
+    console.warn(`osm: PBF extract failed for ${place.id} (${error.message || error}) — Overpass fallback`)
+  }
+
+  const download = async (kind, selector) => {
+    progressDetail(`download ${kind}`)
+    try {
+      const { elements, host, tiles } = await fetchOsmKind(place, selector, kind)
+      return { elements, host, tiles }
+    } catch (error) {
+      console.warn(
+        `osm: giving up on ${place.id} ${kind} (${error.message || error}) — no cache written, retry later`,
+      )
+      return { elements: null, host: null, tiles: 0 }
+    }
   }
 
   if (needBuildings) {
-    const { elements, host } = await download('buildings', buildingsQuery(place))
+    const { elements, host, tiles } = await download('buildings', BUILDING_SELECTOR)
     if (elements) {
       await writeOsmJson(buildingsPath, elements)
-      if (host) console.log(`osm: wrote ${elements.length} buildings from ${host}`)
+      await clearTileCache(place, 'buildings')
+      if (host) console.log(`osm: wrote ${elements.length} buildings from ${host} tiles=${tiles}`)
     } else {
       buildingsOsm = { elements: [] }
     }
   }
   if (needStreets) {
-    const { elements, host } = await download('streets', streetsQuery(place))
+    const { elements, host, tiles } = await download('streets', STREET_SELECTOR)
     if (elements) {
       await writeOsmJson(streetsPath, elements)
-      if (host) console.log(`osm: wrote ${elements.length} streets from ${host}`)
+      await clearTileCache(place, 'streets')
+      if (host) console.log(`osm: wrote ${elements.length} streets from ${host} tiles=${tiles}`)
     } else {
       streetsOsm = { elements: [] }
     }

@@ -48,7 +48,7 @@ SQLite створюється порожньою при першому стар�
 |----|--------|---------|------|
 | Адреса → група (`GPV…`) | POST `getHomeNum` | `npm run dump:houses` / адмін «Перебудувати групи»; клік по вулиці теж підтягує live-групи в SQLite | рідко (drift); кліки — між дампами |
 | Розклад груп | fact у `getHomeNum` | `npm run map:refresh` / авто-poll / адмін «Оновити графік» | щодня / за потреби |
-| Контури + join | Overpass + матч | `npm run map:build` | після нового place / після houses |
+| Контури + join | OSM PBF + матч | `npm run map:build` | після нового place / після houses. Кеш OSM збирається з Geofabrik `ukraine-latest.osm.pbf` (`data/ukraine-latest.osm.pbf`, ~847 МБ, качається один раз). Публічний Overpass лишається запасним шляхом: будинки й вулиці окремими запитами, велике НП ріжеться на bbox-плитки `OVERPASS_TILE_DEG`. |
 
 `map:refresh` **не** збирає адреси заново. Група живе в SQLite, доки не зробиш houses-redo або клік по вулиці не оновить її з live `getHomeNum`. Кольори на карті після кліку чекають наступної перевірки розкладу (`map:build`, якщо `housesRevision` новіший за карту).
 
@@ -79,7 +79,7 @@ SQLite створюється порожньою при першому стар�
 
 - Сторінки в `app/**/page.tsx` — Server Components (без `'use client'`); інтерактив у `components/admin/*`.
 - Пароль: `ADMIN_PASSWORD`. Після **5** невдалих спроб з IP — блок **10 хвилин**. Додатково загальний ліміт **20** невдалих логінів за 10 хвилин. `X-Forwarded-For` / `X-Real-IP` читаються лише при `TRUST_PROXY=1` (інакше клієнт міг би підмінити IP і обійти lockout). Без проксі всі прямі заходи йдуть у кошик `local`. Cookie сесії: `HttpOnly`, `SameSite=Strict`. `Secure` не ставимо, поки прод на HTTP.
-- Дашборд: авто-оновлення графіка; після **дампу груп** і після **зміни розкладу** завжди йде `map:build`. Якщо графік `unchanged`, build усе одно запускається, коли live-кліки змінили групи в SQLite (`meta.housesRevision` ≠ `meta.mapHousesRevision`); інакше build пропускається. Під час `map` — прогрес `N/M` НП + фаза OSM/join; рядок Overpass не затирає крок. Поки Overpass думає, CPU≈0 — норма. Кнопка «Побудувати карту» — ручний повний rebuild.
+- Дашборд: авто-оновлення графіка; після **дампу груп** і після **зміни розкладу** завжди йде `map:build`. Якщо графік `unchanged`, build усе одно запускається, коли live-кліки змінили групи в SQLite (`meta.housesRevision` ≠ `meta.mapHousesRevision`); інакше build пропускається. Під час `map` — прогрес `N/M` НП + фаза OSM/join; рядок PBF/Overpass не затирає крок. Кнопка «Побудувати карту» — ручний повний rebuild.
 - **База SQLite**: «Завантажити базу» / «Імпортувати базу» — локалка ↔ прод. Імпорт: magic + таблиці, `*.bak`, після заміни гасить «сирітські» `job_runs` зі статусом `running`, **переозброює** schedule-poll (`nudgeScheduleCron` — інакше `next_run_at` з прода лишається в минулому) і стартує `map:build`. Адмін-джоби крутяться через `node --experimental-strip-types` (без `tsx`).
 - `/admin/cookies` — статус / ручна вставка / `dump:cookies`. Куки в SQLite (`meta.dtekCookie`); при старті можуть бути порожні. Legacy `DTEK_COOKIE` з `.env.local` один раз мігрує в БД.
 - `/admin/places` — список, enable/disable, майстер додавання. Пошук ДТЕК читає SQLite; якщо довідник порожній — один live `getStreets` (потрібні куки) і кешує міста в БД. Пошук згортає `и/і/ї` (напр. «Єлізаветівка» → `с. Єлизаветівка`). Nominatim: `limit=20` + soft `viewbox` біля Кам’янського (можна дописати район/область у запит).
@@ -90,9 +90,9 @@ SQLite створюється порожньою при першому стар�
 
 ## UI карти
 
-- React + MapLibre; селект НП, «CSV груп» (повний список адрес ДТЕК обраного НП), «Де є світло», горизонт часу (Київ), групи, пошук адреси, mobile dock. Кольори груп — golden-angle HSL (3.1 і 13.1 більше не «однакові» помаранчеві); на клієнті перефарбовує без обов’язкового `map:build`. Карта/`html,body` на `100dvh` без розтягування сторінки — список груп скролиться в сайдбарі.
+- React + MapLibre; селект НП, «CSV груп» (повний список адрес ДТЕК обраного НП), «Де є світло», горизонт часу (Київ), групи, пошук адреси, mobile dock. У рядку групи колірний маркер — кружечок кольору групи з годинами світла за обрану добу (лише слоти `yes`; підказка «Світло за добу: …»). Кольоровий графік доби — фон рядка на всю висоту; підписи групи з тінню, щоб читалися на цьому фоні. Клік по рядку підсвічує групу на карті й показує інтервали світла з часом увімкнення; повторний клік ховає їх. Якщо для групи немає слотів, суму не показуємо і **не** вважаємо, що світло є за замовчуванням. Кольори груп — golden-angle HSL (3.1 і 13.1 більше не «однакові» помаранчеві); на клієнті перефарбовує без обов’язкового `map:build`. Карта/`html,body` на `100dvh` без розтягування сторінки — список груп скролиться в сайдбарі.
 - Attribution MapLibre внизу праворуч згорнута до кнопки «i»; повний рядок лише після кліку. MapLibre у compact сама відкриває його при старті — після завантаження карти знову згортаємо.
-- Старт карти: MapLibre/підложка стартує одразу (паралельно з `/api/city`); шари ДТЕК — після маніфесту. Оверлей-лоадер; prefetch; `preconnect` OpenFreeMap. `/api/city` — `no-store` (маніфест залежить від київської дати). `/api/places/[id]` — `max-age=60, stale-while-revalidate=600` (без ручного gzip у route handlers: Next знімає `Content-Encoding` і ламає JSON). Важке НП: `?part=streets` → ready, потім `?part=buildings` у фоні. RAM-кеш чанків скидається після `map:build`.
+- Старт карти: MapLibre/підложка стартує одразу (паралельно з `/api/city`); шари ДТЕК — після маніфесту. Оверлей-лоадер; prefetch; `preconnect` OpenFreeMap. `/api/city` — `no-store` (маніфест залежить від київської дати). `/api/places/[id]` — `max-age=60, stale-while-revalidate=600` (без ручного gzip у route handlers: Next знімає `Content-Encoding` і ламає JSON). Важке НП: `?part=streets` → ready, потім `?part=buildings` у фоні. RAM-кеш чанків скидається після `map:build` і сам перечитує файл, якщо змінився mtime.
 - Тема: **Світла / Темна / Авто** (сайдбар карти й адмінка); `localStorage` ключ `map-yasno-theme` (`light`|`dark`|`auto`). Авто = `prefers-color-scheme`. Підложка карти: OpenFreeMap Positron ↔ Dark.
 - Favicon: лампочка на прозорому фоні — `app/icon.svg` / `app/icon.png` / `public/favicon.ico`.
 - Якщо в даних є день після `today` — перемикач **Сьогодні / Завтра**. Після київської півночі вчорашній `map.json` ще може тримати новий день як `tomorrow`: `/api/city`, `/api/schedule-meta` і відкрита вкладка одразу піднімають ці слоти в «сьогодні» і ховають «завтра», не чекаючи hourly dump. Коли poll перезапише SQLite/`map.json`, UI вже на тій самій даті.
@@ -121,7 +121,9 @@ SQLite створюється порожньою при першому стар�
 | SQLite | houses, schedule_slots, streets_by_city, done_streets, street_outage_cache, places, jobs, scheduler, admin_lockout, meta (`dtekCookie`, fetchStatus, `housesRevision`, `mapHousesRevision`, …) |
 | `data/map.json` | маніфест UI (groups, today/tomorrow, places index) |
 | `data/places/{id}.json` | геометрія одного НП |
-| `data/osm-*.json` | кеш Overpass |
+| `data/ukraine-latest.osm.pbf` | локальний extract OSM (Geofabrik), джерело контурів |
+| `data/osm-*.json` | кеш будинків / вулиць для join |
+| `data/osm-tiles/` | незавершений Overpass fallback (чекпоінти плиток) |
 
 ---
 

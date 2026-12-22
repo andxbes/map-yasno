@@ -194,6 +194,26 @@ export function lightWindows(group: Group | undefined, day: 'today' | 'tomorrow'
   return activeSlots(group, day).filter((s) => s.status === 'yes' && s.end > s.start)
 }
 
+/** Minutes of `yes` on the selected day. Empty slots → 0, not a full-day default. */
+export function lightMinutes(group: Group | undefined, day: 'today' | 'tomorrow'): number {
+  return lightWindows(group, day).reduce((sum, slot) => sum + (slot.end - slot.start), 0)
+}
+
+export function formatDurationUk(minutes: number): string {
+  const total = Math.max(0, Math.round(minutes))
+  const h = Math.floor(total / 60)
+  const m = total % 60
+  if (h && m) return `${h} год ${m} хв`
+  if (h) return `${h} год`
+  return `${m} хв`
+}
+
+/** Compact hours for the group badge: `6`, `7,5`. */
+export function formatLightHoursBadge(minutes: number): string {
+  const hours = Math.max(0, minutes) / 60
+  return Number.isInteger(hours) ? String(hours) : String(hours).replace('.', ',')
+}
+
 export function groupLabel(id: string): string {
   return String(id).replace(/^GPV/i, '')
 }

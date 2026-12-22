@@ -9,12 +9,16 @@ import {
   STEP_MIN,
   STATUS,
   type Group,
+  activeSlots,
   alignCitySchedule,
   clockLabel,
+  formatDurationUk,
+  formatLightHoursBadge,
   formatScheduleDay,
   groupIsLit,
   groupLabel,
   layerFilter,
+  lightMinutes,
   lightWindows,
   matchColor,
   nowMinute,
@@ -89,6 +93,10 @@ const LOAD_PHASE_HINT: Record<LoadPhase, string> = {
   places: 'Адреси…',
   ready: '',
 }
+
+/** Halo so group labels stay readable on the day-chart row background. */
+const GROUP_TEXT_SHADOW =
+  '[text-shadow:0_0_2px_var(--panel),0_0_4px_var(--panel),0_1px_1px_var(--panel)]'
 
 type LiveHouseRow = {
   house?: string
@@ -190,6 +198,16 @@ function extendBounds(bounds: maplibre.LngLatBounds, geometry: Feature['geometry
       if (Array.isArray(point) && point.length >= 2) bounds.extend([point[0], point[1]])
     }
   }
+}
+
+function contrastOnHex(hex: string): string {
+  const raw = String(hex || '').replace('#', '')
+  if (raw.length < 6) return '#fffcf7'
+  const r = Number.parseInt(raw.slice(0, 2), 16)
+  const g = Number.parseInt(raw.slice(2, 4), 16)
+  const b = Number.parseInt(raw.slice(4, 6), 16)
+  const y = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255
+  return y > 0.55 ? '#1c1917' : '#fffcf7'
 }
 
 function housesRecord(raw: StreetOutagesPayload['houses']): Record<string, LiveHouseRow> {
@@ -1370,51 +1388,69 @@ export default function MapApp() {
           const lit = groupIsLit(groupById, group.id, minute, scheduleDay)
           const inView = (viewportCounts.get(group.id) || 0) > 0
           const dim = (filterOn && !lit) || !inView
+          const slots = activeSlots(group, scheduleDay)
           const windows = lightWindows(group, scheduleDay)
+          const dayLightMin = slots.length ? lightMinutes(group, scheduleDay) : null
+          const dayLight = dayLightMin != null ? formatDurationUk(dayLightMin) : null
+          const dayLightBadge = dayLightMin != null ? formatLightHoursBadge(dayLightMin) : null
+          const dayLightTitle = dayLight ? `Світло за добу: ${dayLight}` : undefined
+          const open = selected.has(group.id)
           return (
-            <li key={group.id} className={`border-b border-line ${dim ? 'opacity-45' : ''}`}>
+            <li key={group.id} className={`relative overflow-hidden border-b border-line ${dim ? 'opacity-45' : ''}`}>
+              {slots.length > 0 && (
+                <div className="pointer-events-none absolute inset-0 flex" aria-hidden>
+                  {Array.from({ length: 48 }, (_, half) => {
+                    const st = statusAt(groupById, group.id, half * 30, scheduleDay)
+                    const bg = st === 'yes' ? 'bg-yes/35' : st === 'maybe' ? 'bg-maybe/35' : 'bg-transparent'
+                    return <span key={half} className={`min-w-0 flex-1 ${bg}`} />
+                  })}
+                </div>
+              )}
               <button
                 type="button"
-                className={`flex w-full items-center gap-3 px-4 py-3 text-left cursor-pointer ${selected.has(group.id) ? 'bg-page' : ''}`}
+                className={`relative flex w-full items-center gap-3 px-4 py-3 text-left cursor-pointer ${open ? 'bg-page/40' : ''}`}
                 onClick={() => toggleGroup(group.id)}
               >
-                <span className="h-3 w-3 shrink-0 rounded-full" style={{ background: group.color }} />
+                <span
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[10px] font-bold leading-none"
+                  style={{ background: group.color, color: contrastOnHex(group.color) }}
+                  title={dayLightTitle}
+                  aria-label={dayLightTitle}
+                >
+                  {dayLightBadge || ''}
+                </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block font-semibold">{groupLabel(group.id)}</span>
-                  <span className="block text-xs text-muted">
+                  <span className={`block font-semibold ${GROUP_TEXT_SHADOW}`}>{groupLabel(group.id)}</span>
+                  <span className={`block text-xs text-muted ${GROUP_TEXT_SHADOW}`}>
                     {group.houses.toLocaleString('uk')} адрес · у кадрі {viewportCounts.get(group.id) || 0}
                   </span>
                 </span>
-                <span className={`text-xs font-semibold ${lit ? 'text-yes' : 'text-muted'}`}>
+                <span className={`text-xs font-semibold ${GROUP_TEXT_SHADOW} ${lit ? 'text-yes' : 'text-muted'}`}>
                   {lit ? 'світло' : statusAt(groupById, group.id, minute, scheduleDay) || '—'}
                 </span>
               </button>
-              {windows.length > 0 && (
-                <details className="px-4 pb-3">
-                  <summary className="cursor-pointer text-xs text-muted">Інтервали світла</summary>
-                  <div className="mt-2 flex flex-wrap gap-1">
-                    {windows.map((slot) => (
-                      <button
-                        key={`${group.id}-${slot.start}`}
-                        type="button"
-                        className="rounded-md border border-line bg-surface px-2 py-0.5 text-xs"
-                        onClick={() => {
-                          setFollowNow(false)
-                          setSelectedMinute(snapMinute(slot.start))
-                        }}
-                      >
-                        {clockLabel(slot.start)}–{clockLabel(slot.end)}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="mt-2 flex h-2 overflow-hidden rounded bg-line">
-                    {Array.from({ length: 48 }, (_, half) => {
-                      const st = statusAt(groupById, group.id, half * 30, scheduleDay)
-                      const bg = st === 'yes' ? 'bg-yes' : st === 'maybe' ? 'bg-maybe' : 'bg-transparent'
-                      return <span key={half} className={`min-w-0 flex-1 ${bg}`} />
-                    })}
-                  </div>
-                </details>
+              {open && slots.length > 0 && (
+                <div className="relative px-4 pb-2">
+                  {windows.length > 0 ? (
+                    <div className="flex flex-wrap gap-1">
+                      {windows.map((slot) => (
+                        <button
+                          key={`${group.id}-${slot.start}`}
+                          type="button"
+                          className="rounded-md border border-line bg-surface/90 px-2 py-0.5 text-xs"
+                          onClick={() => {
+                            setFollowNow(false)
+                            setSelectedMinute(snapMinute(slot.start))
+                          }}
+                        >
+                          {clockLabel(slot.start)}–{clockLabel(slot.end)}
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className={`m-0 text-xs text-muted ${GROUP_TEXT_SHADOW}`}>Світла за графіком немає</p>
+                  )}
+                </div>
               )}
             </li>
           )

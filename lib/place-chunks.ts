@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { DATA_DIR } from './paths'
 
@@ -8,15 +8,21 @@ export type PlaceChunkFile = {
   streets?: unknown[]
 }
 
-const memory = new Map<string, PlaceChunkFile>()
+type CachedChunk = {
+  mtimeMs: number
+  data: PlaceChunkFile
+}
+
+const memory = new Map<string, CachedChunk>()
 
 export async function readPlaceChunk(id: string): Promise<PlaceChunkFile> {
-  const hit = memory.get(id)
-  if (hit) return hit
   const file = path.join(DATA_DIR, 'places', `${id}.json`)
+  const info = await stat(file)
+  const hit = memory.get(id)
+  if (hit && hit.mtimeMs === info.mtimeMs) return hit.data
   const raw = await readFile(file, 'utf8')
   const data = JSON.parse(raw) as PlaceChunkFile
-  memory.set(id, data)
+  memory.set(id, { mtimeMs: info.mtimeMs, data })
   return data
 }
 
