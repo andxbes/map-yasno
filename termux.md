@@ -91,6 +91,7 @@ proot-distro login ubuntu -- bash -c "
     nvm use --lts; # Активируем LTS-версию Node.js
 
     cd ~/map-yasno && \
+        git checkout -- next-env.d.ts 2>/dev/null; \
         while ! git pull; do \
             echo 'git pull failed, retrying in 30 seconds...'; \
             sleep 30; \

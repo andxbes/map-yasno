@@ -23,6 +23,8 @@ npm run build && npm start   # або: npm run dev
 
 **ARM32 (TV-бокс / Termux proot):** Next-білд на ПК, на приставку `npm ci --omit=dev` + `.next` (див. [termux.md](termux.md)). CLI-скрипти — `node --experimental-strip-types` (без `tsx`/esbuild).
 
+`next-env.d.ts` генерує Next.js під час `dev`/`build`/`start` і в git не зберігається: `next dev` пише шляхи `.next/dev/types`, а `build`/`start` — `.next/types`. Якщо на боксі файл ще відстежується і вже змінений, перед `git pull` скинь його: `git checkout -- next-env.d.ts`.
+
 SQLite створюється порожньою при першому старті. Міста / дамп / графік — з **`/admin`** (не імпорт старих JSON).
 
 Адмінка: `/admin` (пароль з `ADMIN_PASSWORD`).
