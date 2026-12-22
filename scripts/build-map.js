@@ -12,7 +12,7 @@
 import { access, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { getDb, getScheduleBundle, listAddresses } from '@/lib/db/index.ts'
+import { getDb, getHousesRevision, getScheduleBundle, listAddresses, setMapHousesRevision } from '@/lib/db/index.ts'
 import { loadProjectEnvSync } from '@/lib/env.ts'
 import { colorForGroupId } from '@/lib/map/schedule.ts'
 import { resolveSqlitePath } from '@/lib/paths.ts'
@@ -1043,6 +1043,8 @@ async function main() {
   const placeArg = arg('place', '')
 
   const db = getDb(resolveSqlitePath())
+  // Capture before join so clicks during the build stay dirty for the next poll.
+  const housesRevisionAtStart = getHousesRevision(db)
   const allAddresses = listAddresses(db)
   const scheduleBundle = getScheduleBundle(db)
   const dump = {
@@ -1287,6 +1289,8 @@ async function main() {
   }
 
   await writeJsonAtomic(outPath, payload)
+  // Partial --place builds leave other settlements stale — keep the map dirty.
+  if (!placeArg) setMapHousesRevision(housesRevisionAtStart, db)
 
   console.log(
     `wrote ${outPath} (manifest) + ${placeChunks.length} rebuilt place file(s); places=${finalPlaceMeta.length} buildings=${buildingFeatures.length} streetSegs=${streetFeatures.length} matchedStreets=${matchedStreets} dtek=${dtekHouses}`,

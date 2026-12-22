@@ -6,7 +6,7 @@ export type GroupDriftRow = {
   groupsNow?: string
 }
 
-function csvEscape(value: unknown) {
+export function csvEscape(value: unknown) {
   const text = String(value ?? '')
   if (/[",\n\r]/.test(text)) return `"${text.replace(/"/g, '""')}"`
   return text

@@ -13,6 +13,7 @@ import {
   getDtekCookie,
   getMeta,
   getScheduler,
+  housesMapIsDirty,
   insertJobRun,
   patchJobRun,
   replaceGroupDrift,
@@ -137,18 +138,19 @@ export async function runScheduleRefresh({ reason = 'manual', forceBuild = false
       const afterToday = getMeta(db, 'today')
       const afterUpdated = getMeta(db, 'scheduleUpdatedAt')
       const changed = afterToday !== beforeToday || afterUpdated !== beforeUpdated
-      if (forceBuild || changed) {
+      const groupsDirty = housesMapIsDirty(db)
+      if (forceBuild || changed || groupsDirty) {
         const build = await runNodeScript('scripts/build-map.js', [], { onProgress })
         log += build.log + '\n'
         clearPlaceChunkCache()
       } else {
         log += 'map:build skipped (schedule unchanged)\n'
       }
-      const message = changed ? 'updated' : 'unchanged'
+      const message = changed ? 'updated' : groupsDirty ? 'groups' : 'unchanged'
       finishJobRun(jobId, { status: 'ok', message, logText: log }, db)
       markSchedulerAfterSchedule({
         status: 'ok',
-        message: changed ? 'schedule changed' : 'unchanged',
+        message: changed ? 'schedule changed' : groupsDirty ? 'groups changed' : 'unchanged',
         db,
       })
       return { ok: true, changed, log }

@@ -297,6 +297,164 @@ export function saveStateToDb(state, db = getDb()) {
   tx()
 }
 
+function parseRevision(raw) {
+  const n = Number(raw)
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0
+}
+
+export function getHousesRevision(db = getDb()) {
+  return parseRevision(getMeta(db, 'housesRevision'))
+}
+
+export function bumpHousesRevision(db = getDb()) {
+  const next = getHousesRevision(db) + 1
+  setMeta(db, 'housesRevision', String(next))
+  return next
+}
+
+/** Revision captured when the current map files were built. Missing → 0. */
+export function getMapHousesRevision(db = getDb()) {
+  const raw = getMeta(db, 'mapHousesRevision')
+  if (raw == null || raw === '') return 0
+  return parseRevision(raw)
+}
+
+export function setMapHousesRevision(revision, db = getDb()) {
+  setMeta(db, 'mapHousesRevision', String(parseRevision(revision)))
+}
+
+export function housesMapIsDirty(db = getDb()) {
+  return getHousesRevision(db) !== getMapHousesRevision(db)
+}
+
+/** houses/schedule dumps rewrite the whole houses table from a snapshot. */
+export function hasRunningHouseRewriteJob(db = getDb()) {
+  const row = db
+    .prepare(
+      `SELECT 1 AS ok FROM job_runs
+       WHERE status = 'running' AND finished_at IS NULL
+         AND kind IN ('houses', 'schedule')
+       LIMIT 1`,
+    )
+    .get()
+  return Boolean(row)
+}
+
+function parseGroupsJson(raw) {
+  try {
+    const parsed = JSON.parse(raw || '[]')
+    return Array.isArray(parsed) ? parsed.map(String).filter(Boolean) : []
+  } catch {
+    return []
+  }
+}
+
+function groupsKey(groups) {
+  return [...new Set((groups || []).map(String).filter(Boolean))].sort().join('|')
+}
+
+export function listHousesForCities(cities, db = getDb()) {
+  const names = [...new Set((cities || []).map((name) => String(name || '').trim()).filter(Boolean))]
+  if (!names.length) return []
+  const placeholders = names.map(() => '?').join(', ')
+  return db
+    .prepare(
+      `SELECT city, street, house, groups_json
+       FROM houses
+       WHERE city IN (${placeholders})
+       ORDER BY city, street, house`,
+    )
+    .all(...names)
+    .map((row) => ({
+      city: row.city,
+      street: row.street,
+      house: row.house,
+      groups: parseGroupsJson(row.groups_json),
+    }))
+}
+
+/**
+ * Apply live getHomeNum groups for one DTEK street.
+ * Empty live groups do not wipe a known membership. Houses missing from the
+ * answer are left as-is. Inserts new house numbers.
+ * @returns {number} rows inserted or whose group set changed
+ */
+export function applyLiveStreetHouseGroups(city, street, houses, db = getDb()) {
+  const cityName = String(city || '').trim()
+  const streetName = String(street || '').trim()
+  if (!cityName || !streetName) return 0
+  const rows = Array.isArray(houses)
+    ? houses
+    : houses && typeof houses === 'object'
+      ? Object.values(houses)
+      : []
+  if (!rows.length) return 0
+
+  const select = db.prepare(
+    `SELECT groups_json FROM houses WHERE city = ? AND street = ? AND house = ?`,
+  )
+  const insert = db.prepare(
+    `INSERT INTO houses
+      (city, street, house, group_id, groups_json, multi, sub_type, start_text, end_text)
+     VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL)`,
+  )
+  const update = db.prepare(
+    `UPDATE houses SET group_id = ?, groups_json = ?, multi = ?
+     WHERE city = ? AND street = ? AND house = ?`,
+  )
+
+  let changed = 0
+  for (const row of rows) {
+    const house = String(row?.house ?? '').trim()
+    if (!house) continue
+    const groups = Array.isArray(row?.groups) ? row.groups.map(String).filter(Boolean) : []
+    const existing = select.get(cityName, streetName, house)
+    if (!existing) {
+      insert.run(
+        cityName,
+        streetName,
+        house,
+        groups[0] ?? null,
+        JSON.stringify(groups),
+        groups.length > 1 ? 1 : 0,
+      )
+      changed += 1
+      continue
+    }
+    const prev = parseGroupsJson(existing.groups_json)
+    if (!groups.length && prev.length) continue
+    if (groupsKey(prev) === groupsKey(groups)) continue
+    update.run(
+      groups[0] ?? null,
+      JSON.stringify(groups),
+      groups.length > 1 ? 1 : 0,
+      cityName,
+      streetName,
+      house,
+    )
+    changed += 1
+  }
+  return changed
+}
+
+/**
+ * Apply live groups for every queried DTEK street alias.
+ * Skips writes while a houses/schedule dump is rewriting `houses`.
+ */
+export function applyLiveStreetAliases(city, aliasHouses, db = getDb()) {
+  if (hasRunningHouseRewriteJob(db)) return { skipped: true, changed: 0 }
+  const streets = aliasHouses && typeof aliasHouses === 'object' ? aliasHouses : {}
+  let changed = 0
+  const tx = db.transaction(() => {
+    for (const [street, houses] of Object.entries(streets)) {
+      changed += applyLiveStreetHouseGroups(city, street, houses, db)
+    }
+    if (changed) bumpHousesRevision(db)
+  })
+  tx()
+  return { skipped: false, changed }
+}
+
 export function listAddresses(db = getDb()) {
   return db
     .prepare(

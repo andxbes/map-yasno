@@ -8,6 +8,7 @@
  */
 import { randomBytes } from 'node:crypto'
 import {
+  applyLiveStreetAliases,
   getDb,
   getDtekCookie,
   getOutageCache,
@@ -146,6 +147,23 @@ function rememberErr(key, error) {
   } catch {
     // optional
   }
+}
+
+function applyGroupsFromPayload(payload) {
+  const city = payload?.city
+  const aliasHouses = payload?.aliasHouses
+  if (!city || !aliasHouses || typeof aliasHouses !== 'object') return
+  try {
+    applyLiveStreetAliases(city, aliasHouses, getDb(resolveSqlitePath()))
+  } catch (error) {
+    console.error('[street-outages] live group upsert failed', error)
+  }
+}
+
+function publicOutagePayload(payload, extra = {}) {
+  if (!payload || typeof payload !== 'object') return payload
+  const { aliasHouses: _aliasHouses, ...rest } = payload
+  return { ...rest, ...extra }
 }
 
 function readPersistentCache(key) {
@@ -698,12 +716,12 @@ export async function getStreetOutages(city, street) {
   }
   if (hit && Date.now() - hit.at < hit.ttl) {
     if (hit.error) throw hit.error
-    return {
-      ...hit.payload,
+    applyGroupsFromPayload(hit.payload)
+    return publicOutagePayload(hit.payload, {
       cached: true,
       cacheAgeSec: Math.round((Date.now() - hit.at) / 1000),
       cacheTtlSec: Math.round(hit.ttl / 1000),
-    }
+    })
   }
 
   if (inflight.has(key)) return inflight.get(key)
@@ -732,12 +750,15 @@ export async function getStreetOutages(city, street) {
 
       /** @type {Map<string, object>} */
       const byHouse = new Map()
+      /** @type {Record<string, object[]>} */
+      const aliasHouses = {}
       let updateTimestamp = null
       const queried = []
       for (const alias of aliases) {
         try {
           const live = await fetchLiveStreet(cityKey, alias)
           queried.push(alias)
+          aliasHouses[alias] = live.houses
           if (live.updateTimestamp) updateTimestamp = live.updateTimestamp
           for (const row of live.houses) {
             byHouse.set(row.house, mergeHouse(byHouse.get(row.house), row))
@@ -760,6 +781,7 @@ export async function getStreetOutages(city, street) {
         city: cityKey,
         street: streetIn,
         aliases: queried,
+        aliasHouses,
         updateTimestamp,
         fetchedAt: new Date().toISOString(),
         houseCount: Object.keys(houses).length,
@@ -768,7 +790,8 @@ export async function getStreetOutages(city, street) {
         cacheTtlSec: Math.round(CACHE_MS / 1000),
       }
       rememberOk(key, payload)
-      return { ...payload, cached: false, cacheAgeSec: 0 }
+      applyGroupsFromPayload(payload)
+      return publicOutagePayload(payload, { cached: false, cacheAgeSec: 0 })
     } catch (error) {
       if (error?.code === 'DTEK_BLOCKED' || error?.status >= 500) {
         rememberErr(key, error)

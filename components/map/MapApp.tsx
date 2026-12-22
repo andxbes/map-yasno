@@ -1224,6 +1224,15 @@ export default function MapApp() {
             ))}
           </select>
         </label>
+        {activePlaceId ? (
+          <a
+            href={`/api/places/${encodeURIComponent(activePlaceId)}/groups.csv`}
+            download={`${activePlaceId}-groups.csv`}
+            className="inline-flex w-full items-center justify-center rounded-lg border border-line bg-surface px-2 py-1.5 text-sm font-semibold text-ink hover:bg-page"
+          >
+            CSV груп
+          </a>
+        ) : null}
         <div className="flex gap-2">
           <button
             type="button"
@@ -1443,17 +1452,28 @@ export default function MapApp() {
           </button>
 
           <div className="fixed inset-x-0 bottom-0 z-20 space-y-2 border-t border-line bg-dock p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] backdrop-blur md:hidden">
-            <select
-              className="w-full rounded-[10px] border border-line bg-surface px-2.5 py-2 text-base font-semibold cursor-pointer"
-              value={activePlaceId}
-              onChange={(e) => focusPlace(e.target.value)}
-            >
-              {places.map((place) => (
-                <option key={place.id} value={place.id}>
-                  {place.label}
-                </option>
-              ))}
-            </select>
+            <div className="flex items-center gap-2">
+              <select
+                className="min-w-0 flex-1 rounded-[10px] border border-line bg-surface px-2.5 py-2 text-base font-semibold cursor-pointer"
+                value={activePlaceId}
+                onChange={(e) => focusPlace(e.target.value)}
+              >
+                {places.map((place) => (
+                  <option key={place.id} value={place.id}>
+                    {place.label}
+                  </option>
+                ))}
+              </select>
+              {activePlaceId ? (
+                <a
+                  href={`/api/places/${encodeURIComponent(activePlaceId)}/groups.csv`}
+                  download={`${activePlaceId}-groups.csv`}
+                  className="shrink-0 rounded-[10px] border border-line bg-surface px-2.5 py-2 text-sm font-semibold text-ink"
+                >
+                  CSV
+                </a>
+              ) : null}
+            </div>
             <div className="flex items-center gap-2">
               <button type="button" className="rounded-lg border border-line px-2 py-1 font-bold cursor-pointer" onClick={() => nudge(-1)}>
                 −
