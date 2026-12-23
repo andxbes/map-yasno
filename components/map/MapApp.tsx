@@ -1579,10 +1579,10 @@ export default function MapApp() {
           return (
             <li
               key={group.id}
-              className={`relative overflow-hidden border-b border-line ${dim ? 'opacity-85 dark:opacity-45' : ''}`}
+              className="relative overflow-hidden border-b border-line"
             >
               {slots.length > 0 && (
-                <div className="pointer-events-none absolute inset-0 flex" aria-hidden>
+                <div className={`pointer-events-none absolute inset-0 flex ${dim ? 'opacity-85 dark:opacity-45' : ''}`} aria-hidden>
                   {Array.from({ length: 48 }, (_, half) => {
                     const st = statusAt(groupById, group.id, half * 30, scheduleDay)
                     const bg =
@@ -1595,9 +1595,16 @@ export default function MapApp() {
                   })}
                 </div>
               )}
+              {slots.length > 0 && (
+                <span
+                  className="pointer-events-none absolute inset-y-0 z-[1] w-1 -translate-x-1/2 bg-[#ff2a2a]/90"
+                  style={{ left: `${(Math.min(minute, 24 * 60) / (24 * 60)) * 100}%` }}
+                  aria-hidden
+                />
+              )}
               <button
                 type="button"
-                className={`relative flex w-full items-center gap-3 px-4 py-3 text-left cursor-pointer ${open ? 'bg-page/40' : ''}`}
+                className={`relative z-[2] flex w-full items-center gap-3 px-4 py-3 text-left cursor-pointer ${open ? 'bg-page/40' : ''} ${dim ? 'opacity-85 dark:opacity-45' : ''}`}
                 onClick={() => toggleGroup(group.id)}
               >
                 <span
