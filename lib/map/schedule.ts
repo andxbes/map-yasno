@@ -222,6 +222,140 @@ export function groupLabel(id: string): string {
   return String(id).replace(/^GPV/i, '')
 }
 
+function groupSortKey(id: string): number {
+  const match = String(id).match(/(\d+)(?:\.(\d+))?/)
+  if (!match) return Number.POSITIVE_INFINITY
+  return Number(match[1]) + Number(match[2] || 0) / 10
+}
+
+export function sortGroupsByLabel<T extends { id: string }>(groups: T[]): T[] {
+  return [...groups].sort((a, b) => groupSortKey(a.id) - groupSortKey(b.id) || a.id.localeCompare(b.id))
+}
+
+function scheduleSignature(group: Group, day: 'today' | 'tomorrow'): string {
+  return activeSlots(group, day)
+    .map((slot) => `${slot.start}-${slot.end}-${slot.status}`)
+    .join('|')
+}
+
+function yesAt(group: Group, minute: number, day: 'today' | 'tomorrow'): boolean {
+  if (minute < 0 || minute >= 24 * 60) return false
+  return statusAt(new Map([[group.id, group]]), group.id, minute, day) === 'yes'
+}
+
+function onMinutes(group: Group, day: 'today' | 'tomorrow'): number[] {
+  const minutes: number[] = []
+  for (let minute = 0; minute < 24 * 60; minute += 1) {
+    if (yesAt(group, minute, day)) minutes.push(minute)
+  }
+  return minutes
+}
+
+function onJaccard(a: Group, b: Group, day: 'today' | 'tomorrow'): number {
+  const left = new Set(onMinutes(a, day))
+  const right = onMinutes(b, day)
+  if (!left.size && !right.length) return 1
+  let both = 0
+  for (const minute of right) {
+    if (left.has(minute)) both += 1
+  }
+  const union = left.size + right.length - both
+  return union ? both / union : 0
+}
+
+function offMinutes(group: Group, day: 'today' | 'tomorrow'): number[] {
+  const marks: number[] = []
+  for (let minute = 1; minute < 24 * 60; minute += 1) {
+    if (yesAt(group, minute - 1, day) && !yesAt(group, minute, day)) marks.push(minute)
+  }
+  return marks
+}
+
+function turnsOnWithin(group: Group, minute: number, day: 'today' | 'tomorrow', gap = 60): boolean {
+  if (yesAt(group, minute, day)) return false
+  for (let delta = 0; delta <= gap; delta += 1) {
+    const at = minute + delta
+    if (at >= 24 * 60) break
+    if (!yesAt(group, at - 1, day) && yesAt(group, at, day)) return true
+  }
+  return false
+}
+
+function replacementCount(from: Group, to: Group, day: 'today' | 'tomorrow'): number {
+  let count = 0
+  for (const minute of offMinutes(from, day)) {
+    if (turnsOnWithin(to, minute, day)) count += 1
+  }
+  return count
+}
+
+function firstYesStart(group: Group, day: 'today' | 'tomorrow'): number {
+  const first = lightWindows(group, day)[0]
+  return first ? first.start : 24 * 60
+}
+
+/**
+ * Groups that take turns: almost no shared light, and one comes on within an hour
+ * after the other goes off. Same-slot groups stay together.
+ */
+export function sortGroupsByReplacement(groups: Group[], day: 'today' | 'tomorrow'): Group[] {
+  const buckets = new Map<string, Group[]>()
+  for (const group of sortGroupsByLabel(groups)) {
+    const key = scheduleSignature(group, day) || `empty:${group.id}`
+    const list = buckets.get(key)
+    if (list) list.push(group)
+    else buckets.set(key, [group])
+  }
+  const cohorts = [...buckets.values()]
+  const parent = cohorts.map((_, index) => index)
+  const find = (index: number): number => {
+    if (parent[index] !== index) parent[index] = find(parent[index])
+    return parent[index]
+  }
+  const union = (a: number, b: number) => {
+    const pa = find(a)
+    const pb = find(b)
+    if (pa !== pb) parent[pb] = pa
+  }
+
+  for (let i = 0; i < cohorts.length; i += 1) {
+    for (let j = i + 1; j < cohorts.length; j += 1) {
+      const left = cohorts[i][0]
+      const right = cohorts[j][0]
+      if (!activeSlots(left, day).length || !activeSlots(right, day).length) continue
+      if (onJaccard(left, right, day) > 0.1) continue
+      if (replacementCount(left, right, day) || replacementCount(right, left, day)) union(i, j)
+    }
+  }
+
+  const families = new Map<number, number[]>()
+  for (let i = 0; i < cohorts.length; i += 1) {
+    const root = find(i)
+    const list = families.get(root)
+    if (list) list.push(i)
+    else families.set(root, [i])
+  }
+
+  const familyRows = [...families.values()].map((indexes) => {
+    const members = indexes.map((index) => cohorts[index])
+    const linked = members.length > 1
+    members.sort((a, b) => {
+      const byStart = firstYesStart(a[0], day) - firstYesStart(b[0], day)
+      if (byStart) return byStart
+      return groupSortKey(a[0].id) - groupSortKey(b[0].id)
+    })
+    const minKey = Math.min(...members.map((cohort) => groupSortKey(cohort[0].id)))
+    return { linked, minKey, groups: members.flat() }
+  })
+
+  familyRows.sort((a, b) => {
+    if (a.linked !== b.linked) return a.linked ? -1 : 1
+    return a.minKey - b.minKey
+  })
+
+  return familyRows.flatMap((family) => family.groups)
+}
+
 export function transitionMinutes(
   groupIds: string[],
   groupById: Map<string, Group>,

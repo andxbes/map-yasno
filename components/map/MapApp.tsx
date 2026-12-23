@@ -24,6 +24,7 @@ import {
   nowMinute,
   relativeLabel,
   snapMinute,
+  sortGroupsByReplacement,
   statusAt,
   transitionMinutes,
   withDistinctGroupColors,
@@ -37,11 +38,29 @@ import {
 
 /** Sidebar city select, CSV, and address search share this height. */
 const SIDEBAR_CONTROL_H = 'h-[38px]'
-/** Same gap from the field to the button beside it: CSV and «Усі». */
+/** Same gap between a field and the control beside it. */
 const SIDEBAR_FIELD_GAP = 'gap-2'
+/** Side inset matches the gap between controls. */
+const SIDEBAR_PAD_X = 'px-2'
 /** Native select arrow sits on the right edge; we draw our own with the same inset as the label. */
 const PLACE_SELECT_CLASS =
   'w-full appearance-none rounded-[10px] border border-line bg-surface py-0 pl-2.5 pr-8 font-semibold'
+
+type GroupSortMode = 'default' | 'replace'
+
+function GroupSortIcon() {
+  return (
+    <svg viewBox="0 0 16 16" className="h-4 w-4" aria-hidden>
+      <path
+        d="M3 4.5h10M5 8h6M7 11.5h2"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+      />
+    </svg>
+  )
+}
 
 function PlaceSelectChevron() {
   return (
@@ -348,6 +367,7 @@ export default function MapApp() {
   const [panelOpen, setPanelOpen] = useState(false)
   const [tick, setTick] = useState(0)
   const [search, setSearch] = useState('')
+  const [groupSort, setGroupSort] = useState<GroupSortMode>('default')
   const [buildings, setBuildings] = useState<Feature[]>([])
   const [streets, setStreets] = useState<Feature[]>([])
   const [viewportCounts, setViewportCounts] = useState<globalThis.Map<string, number>>(new globalThis.Map())
@@ -1335,6 +1355,7 @@ export default function MapApp() {
   }
 
   const sortedGroups = useMemo(() => {
+    if (groupSort === 'replace') return sortGroupsByReplacement(groups, scheduleDay)
     return [...groups].sort((a, b) => {
       if (filterOn) {
         const al = groupIsLit(groupById, a.id, minute, scheduleDay) ? 1 : 0
@@ -1346,7 +1367,7 @@ export default function MapApp() {
       if (av !== bv) return bv - av
       return (b.houses || 0) - (a.houses || 0)
     })
-  }, [filterOn, groupById, groups, minute, scheduleDay, viewportCounts])
+  }, [filterOn, groupById, groupSort, groups, minute, scheduleDay, viewportCounts])
 
   const litGroups = sortedGroups.filter((g) => groupIsLit(groupById, g.id, minute, scheduleDay))
 
@@ -1389,11 +1410,11 @@ export default function MapApp() {
 
   const panelSkeleton = (
     <>
-      <div className="flex items-center justify-between gap-2 px-4 pt-3">
+      <div className={`flex items-center justify-between gap-2 ${SIDEBAR_PAD_X} pt-3`}>
         <p className="m-0 text-[11px] font-bold uppercase tracking-[0.08em] text-muted">ДТЕК ДнЕМ</p>
         <ThemeToggle compact className="px-2 py-1 text-xs" />
       </div>
-      <div className="space-y-3 px-4 py-4">
+      <div className={`space-y-3 ${SIDEBAR_PAD_X} py-4`}>
         <div className="h-4 w-2/5 animate-pulse rounded bg-line" />
         <div className={`${SIDEBAR_CONTROL_H} w-full animate-pulse rounded-[10px] bg-line`} />
         <div className="flex gap-2">
@@ -1402,8 +1423,8 @@ export default function MapApp() {
         </div>
         <div className="h-4 w-4/5 animate-pulse rounded bg-line" />
       </div>
-      <div className="mx-4 h-24 animate-pulse rounded-xl bg-line" />
-      <div className="mt-4 space-y-2 px-4">
+      <div className="mx-2 h-24 animate-pulse rounded-xl bg-line" />
+      <div className={`mt-4 space-y-2 ${SIDEBAR_PAD_X}`}>
         {Array.from({ length: 6 }, (_, i) => (
           <div key={i} className="h-12 animate-pulse rounded-lg bg-line" />
         ))}
@@ -1415,7 +1436,7 @@ export default function MapApp() {
     panelSkeleton
   ) : (
     <>
-      <div className="flex items-center justify-between gap-2 px-4 pt-3">
+      <div className={`flex items-center justify-between gap-2 ${SIDEBAR_PAD_X} pt-3`}>
         <p className="m-0 text-[11px] font-bold uppercase tracking-[0.08em] text-muted">ДТЕК ДнЕМ</p>
         <div className="flex items-center gap-2">
           <ThemeToggle compact className="px-2 py-1 text-xs" />
@@ -1429,7 +1450,7 @@ export default function MapApp() {
           </button>
         </div>
       </div>
-      <header className="space-y-2 px-4 pb-2 pt-2">
+      <header className={`space-y-2 ${SIDEBAR_PAD_X} pb-2 pt-2`}>
         <div className="flex flex-col gap-1">
           <span className="text-[11px] font-bold uppercase tracking-[0.06em] text-muted">Населений пункт</span>
           <div className={`flex items-center ${SIDEBAR_FIELD_GAP}`}>
@@ -1501,7 +1522,7 @@ export default function MapApp() {
         </div>
       </header>
 
-      <div className="space-y-0.5 border-y border-line px-4 py-1.5">
+      <div className={`space-y-0.5 border-y border-line ${SIDEBAR_PAD_X} py-1.5`}>
         <div className="flex items-center gap-1.5">
           <LightFilterButton on={filterOn} onToggle={() => setFilterOn((value) => !value)} />
           <button
@@ -1546,7 +1567,19 @@ export default function MapApp() {
         </div>
       </div>
 
-      <div className={`flex ${SIDEBAR_FIELD_GAP} px-4 py-2`}>
+      <div className={`flex items-center ${SIDEBAR_FIELD_GAP} ${SIDEBAR_PAD_X} py-2`}>
+        <button
+          type="button"
+          className={`${SIDEBAR_CONTROL_H} shrink-0 rounded-[10px] border border-line bg-surface px-3 text-sm font-semibold cursor-pointer`}
+          onClick={() => {
+            setSelected(new Set())
+            setFilterOn(true)
+            setSearch('')
+            jumpToNow()
+          }}
+        >
+          Усі
+        </button>
         <div className="relative min-w-0 flex-1">
           <input
             type="search"
@@ -1574,18 +1607,28 @@ export default function MapApp() {
             </ul>
           )}
         </div>
-        <button
-          type="button"
-          className="rounded-[10px] border border-line bg-surface px-3 text-sm font-semibold cursor-pointer"
-          onClick={() => {
-            setSelected(new Set())
-            setFilterOn(true)
-            setSearch('')
-            jumpToNow()
-          }}
-        >
-          Усі
-        </button>
+        <div className={`relative ${SIDEBAR_CONTROL_H} w-[38px] shrink-0`}>
+          <select
+            aria-label="Сортування груп"
+            title={groupSort === 'replace' ? 'Хто кого підміняє' : 'Звичайний порядок'}
+            className={`peer ${SIDEBAR_CONTROL_H} w-[38px] cursor-pointer appearance-none rounded-[10px] border text-transparent [&>option]:bg-surface [&>option]:text-ink ${
+              groupSort === 'replace' ? 'border-ink bg-ink' : 'border-line bg-surface'
+            }`}
+            value={groupSort}
+            onChange={(event) => setGroupSort(event.target.value === 'replace' ? 'replace' : 'default')}
+          >
+            <option value="default">Звичайний порядок</option>
+            <option value="replace">Хто кого підміняє</option>
+          </select>
+          <span
+            aria-hidden
+            className={`pointer-events-none absolute inset-0 flex items-center justify-center ${
+              groupSort === 'replace' ? 'text-panel' : 'text-ink'
+            }`}
+          >
+            <GroupSortIcon />
+          </span>
+        </div>
       </div>
 
       <ul className="m-0 min-h-0 flex-1 list-none overflow-y-auto p-0">
@@ -1628,7 +1671,7 @@ export default function MapApp() {
               )}
               <button
                 type="button"
-                className={`relative z-[2] flex w-full items-center gap-3 px-4 py-3 text-left cursor-pointer ${open ? 'bg-page/40' : ''} ${dim ? 'opacity-85 dark:opacity-45' : ''}`}
+                className={`relative z-[2] flex w-full items-center gap-3 ${SIDEBAR_PAD_X} py-3 text-left cursor-pointer ${open ? 'bg-page/40' : ''} ${dim ? 'opacity-85 dark:opacity-45' : ''}`}
                 onClick={() => toggleGroup(group.id)}
               >
                 <span
@@ -1650,7 +1693,7 @@ export default function MapApp() {
                 </span>
               </button>
               {open && slots.length > 0 && (
-                <div className="relative px-4 pb-2">
+                <div className={`relative ${SIDEBAR_PAD_X} pb-2`}>
                   {windows.length > 0 ? (
                     <div className="flex flex-wrap gap-1">
                       {windows.map((slot) => (
