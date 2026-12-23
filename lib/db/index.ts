@@ -43,6 +43,7 @@ export function getDb(dbPath = resolveSqlitePath()) {
   const db = nativeBinding ? new Database(dbPath, { nativeBinding }) : new Database(dbPath)
   db.pragma('journal_mode = WAL')
   db.pragma('foreign_keys = ON')
+  db.pragma('busy_timeout = 5000')
   applySchema(db)
   cached = db
   cachedPath = dbPath
@@ -577,6 +578,36 @@ export function updateScheduler(patch, db = getDb()) {
     patch.last_message !== undefined ? patch.last_message : current.last_message,
   )
   return getScheduler(db)
+}
+
+/** Latest unfinished job_runs row, if any. */
+export function findRunningJobRun(db = getDb()) {
+  return (
+    db
+      .prepare(
+        `SELECT id, kind, message FROM job_runs
+         WHERE status = 'running' AND finished_at IS NULL
+         ORDER BY id DESC LIMIT 1`,
+      )
+      .get() || null
+  )
+}
+
+/**
+ * Insert a running job only when no other job_runs row is still running.
+ * IMMEDIATE so two connections cannot both pass the check.
+ */
+export function claimJobRun({ kind, places, message }, db = getDb()) {
+  const claim = db.transaction(() => {
+    const running = findRunningJobRun(db)
+    if (running) {
+      const error = new Error(`вже виконується задача: ${running.kind}`)
+      error.status = 409
+      throw error
+    }
+    return insertJobRun({ kind, status: 'running', places, message }, db)
+  })
+  return claim.immediate()
 }
 
 export function insertJobRun({ kind, status, places, message, logText }, db = getDb()) {

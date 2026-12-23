@@ -35,6 +35,27 @@ import {
   type ThemeChangeDetail,
 } from '@/lib/theme'
 
+/** Sidebar city select, CSV, and address search share this height. */
+const SIDEBAR_CONTROL_H = 'h-[38px]'
+/** Same gap from the field to the button beside it: CSV and «Усі». */
+const SIDEBAR_FIELD_GAP = 'gap-2'
+/** Native select arrow sits on the right edge; we draw our own with the same inset as the label. */
+const PLACE_SELECT_CLASS =
+  'w-full appearance-none rounded-[10px] border border-line bg-surface py-0 pl-2.5 pr-8 font-semibold'
+
+function PlaceSelectChevron() {
+  return (
+    <span
+      aria-hidden
+      className="pointer-events-none absolute inset-y-0 right-2.5 flex items-center text-ink"
+    >
+      <svg viewBox="0 0 12 12" className="h-3 w-3" fill="none" stroke="currentColor" strokeWidth="1.6">
+        <path d="M2.5 4.5 6 8 9.5 4.5" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    </span>
+  )
+}
+
 type MapLibreMap = maplibre.Map
 type MapLibrePopup = maplibre.Popup
 type Feature = {
@@ -1374,7 +1395,7 @@ export default function MapApp() {
       </div>
       <div className="space-y-3 px-4 py-4">
         <div className="h-4 w-2/5 animate-pulse rounded bg-line" />
-        <div className="h-11 w-full animate-pulse rounded-[10px] bg-line" />
+        <div className={`${SIDEBAR_CONTROL_H} w-full animate-pulse rounded-[10px] bg-line`} />
         <div className="flex gap-2">
           <div className="h-9 flex-1 animate-pulse rounded-lg bg-line" />
           <div className="h-9 flex-1 animate-pulse rounded-lg bg-line" />
@@ -1411,26 +1432,29 @@ export default function MapApp() {
       <header className="space-y-2 px-4 pb-2 pt-2">
         <div className="flex flex-col gap-1">
           <span className="text-[11px] font-bold uppercase tracking-[0.06em] text-muted">Населений пункт</span>
-          <div className="flex items-center gap-3">
-            <select
-              aria-label="Населений пункт"
-              className="h-11 min-w-0 flex-1 rounded-[10px] border border-line bg-surface px-2.5 text-lg font-semibold"
-              value={activePlaceId}
-              onChange={(e) => focusPlace(e.target.value)}
-            >
-              {places.map((place) => (
-                <option key={place.id} value={place.id}>
-                  {place.label}
-                </option>
-              ))}
-            </select>
+          <div className={`flex items-center ${SIDEBAR_FIELD_GAP}`}>
+            <div className="relative min-w-0 flex-1">
+              <select
+                aria-label="Населений пункт"
+                className={`${SIDEBAR_CONTROL_H} ${PLACE_SELECT_CLASS} text-lg`}
+                value={activePlaceId}
+                onChange={(e) => focusPlace(e.target.value)}
+              >
+                {places.map((place) => (
+                  <option key={place.id} value={place.id}>
+                    {place.label}
+                  </option>
+                ))}
+              </select>
+              <PlaceSelectChevron />
+            </div>
             {activePlaceId ? (
               <a
                 href={`/api/places/${encodeURIComponent(activePlaceId)}/groups.csv`}
                 download={`${activePlaceId}-groups.csv`}
                 title="CSV груп"
                 aria-label="CSV груп"
-                className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-[10px] border border-line bg-surface text-xs font-semibold text-ink hover:bg-page"
+                className={`inline-flex ${SIDEBAR_CONTROL_H} w-[38px] shrink-0 items-center justify-center rounded-[10px] border border-line bg-surface text-xs font-semibold text-ink hover:bg-page`}
               >
                 CSV
               </a>
@@ -1522,14 +1546,14 @@ export default function MapApp() {
         </div>
       </div>
 
-      <div className="flex gap-2 px-4 py-2">
+      <div className={`flex ${SIDEBAR_FIELD_GAP} px-4 py-2`}>
         <div className="relative min-w-0 flex-1">
           <input
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Вулиця або дім"
-            className="w-full rounded-[10px] border border-line bg-surface px-2.5 py-2 text-sm"
+            className={`${SIDEBAR_CONTROL_H} w-full rounded-[10px] border border-line bg-surface px-2.5 py-2 text-sm`}
           />
           {addressHits.length > 0 && (
             <ul className="absolute z-20 mt-1 max-h-48 w-full overflow-auto rounded-lg border border-line bg-surface shadow">
@@ -1704,18 +1728,21 @@ export default function MapApp() {
 
           <div className="fixed inset-x-0 bottom-0 z-20 space-y-2 border-t border-line bg-dock p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] backdrop-blur md:hidden">
             <div className="flex items-stretch gap-3">
-              <select
-                aria-label="Населений пункт"
-                className="h-11 min-w-0 flex-1 rounded-[10px] border border-line bg-surface px-2.5 text-base font-semibold cursor-pointer"
-                value={activePlaceId}
-                onChange={(e) => focusPlace(e.target.value)}
-              >
-                {places.map((place) => (
-                  <option key={place.id} value={place.id}>
-                    {place.label}
-                  </option>
-                ))}
-              </select>
+              <div className="relative min-w-0 flex-1">
+                <select
+                  aria-label="Населений пункт"
+                  className={`h-11 ${PLACE_SELECT_CLASS} text-base cursor-pointer`}
+                  value={activePlaceId}
+                  onChange={(e) => focusPlace(e.target.value)}
+                >
+                  {places.map((place) => (
+                    <option key={place.id} value={place.id}>
+                      {place.label}
+                    </option>
+                  ))}
+                </select>
+                <PlaceSelectChevron />
+              </div>
               {activePlaceId ? (
                 <a
                   href={`/api/places/${encodeURIComponent(activePlaceId)}/groups.csv`}

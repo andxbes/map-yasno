@@ -1,20 +1,21 @@
 // @ts-nocheck
 /**
  * In-process job runner for admin + schedule cron.
- * Spawns dump/build scripts; one houses job at a time.
+ * Spawns dump/build scripts; one job at a time for the whole process.
  */
 import 'server-only'
 import { spawn } from 'node:child_process'
 import path from 'node:path'
 import {
   abortOrphanJobRuns,
+  claimJobRun,
+  findRunningJobRun,
   finishJobRun,
   getDb,
   getDtekCookie,
   getMeta,
   getScheduler,
   housesMapIsDirty,
-  insertJobRun,
   patchJobRun,
   replaceGroupDrift,
   updateScheduler,
@@ -27,8 +28,44 @@ import { ROOT, resolveSqlitePath } from './paths'
 
 loadProjectEnvSync()
 
-/** @type {{ kind: string, promise: Promise<object>, jobId?: number, progress?: string } | null} */
-let activeJob = null
+const JOB_GLOBAL = '__mapYasnoActiveJob'
+
+/** Shared across Next module copies (instrumentation vs route handlers, HMR). */
+function jobSlot() {
+  const g = globalThis
+  if (!g[JOB_GLOBAL]) g[JOB_GLOBAL] = { active: null }
+  return g[JOB_GLOBAL]
+}
+
+function busyError(kind) {
+  const error = new Error(`вже виконується задача: ${kind}`)
+  error.status = 409
+  return error
+}
+
+/**
+ * Take the single job slot before any dump/build starts.
+ * Memory lock covers this process; SQLite covers a second module copy.
+ */
+function claimJob(kind, { places, message } = {}) {
+  const slot = jobSlot()
+  if (slot.active) throw busyError(slot.active.kind)
+  let jobId
+  try {
+    jobId = claimJobRun({ kind, places, message })
+  } catch (error) {
+    if (Number(error?.status) === 409) throw error
+    if (String(error?.code || '') === 'SQLITE_BUSY') throw busyError(kind)
+    throw error
+  }
+  slot.active = { kind, jobId, progress: message || null, promise: null }
+  return jobId
+}
+
+function releaseJob(jobId) {
+  const slot = jobSlot()
+  if (slot.active?.jobId === jobId) slot.active = null
+}
 
 function runNodeScript(scriptRel, args = [], { onProgress } = {}) {
   return new Promise((resolve, reject) => {
@@ -95,15 +132,26 @@ function runNodeScript(scriptRel, args = [], { onProgress } = {}) {
 
 function bindJobProgress(jobId, db = getDb(resolveSqlitePath())) {
   return (line) => {
-    if (activeJob) activeJob.progress = line
+    const active = jobSlot().active
+    if (active?.jobId === jobId) active.progress = line
     patchJobRun(jobId, { message: line }, db)
   }
 }
 
 export function getActiveJob() {
-  return activeJob
-    ? { kind: activeJob.kind, jobId: activeJob.jobId || null, progress: activeJob.progress || null }
-    : null
+  const active = jobSlot().active
+  if (active) {
+    return { kind: active.kind, jobId: active.jobId || null, progress: active.progress || null }
+  }
+  try {
+    const running = findRunningJobRun(getDb(resolveSqlitePath()))
+    if (running) {
+      return { kind: running.kind, jobId: running.id, progress: running.message || null }
+    }
+  } catch {
+    // Status can still render if SQLite is briefly unavailable.
+  }
+  return null
 }
 
 function markSchedulerAfterSchedule({ status, message, db = getDb(resolveSqlitePath()) }) {
@@ -119,14 +167,9 @@ function markSchedulerAfterSchedule({ status, message, db = getDb(resolveSqliteP
   )
 }
 
-export async function runScheduleRefresh({ reason = 'manual', forceBuild = false } = {}) {
-  if (activeJob) {
-    const error = new Error(`job already running: ${activeJob.kind}`)
-    error.status = 409
-    throw error
-  }
+export function runScheduleRefresh({ reason = 'manual', forceBuild = false } = {}) {
   const db = getDb(resolveSqlitePath())
-  const jobId = insertJobRun({ kind: 'schedule', status: 'running', message: reason }, db)
+  const jobId = claimJob('schedule', { message: reason })
   const onProgress = bindJobProgress(jobId, db)
   const promise = (async () => {
     const beforeToday = getMeta(db, 'today')
@@ -163,27 +206,17 @@ export async function runScheduleRefresh({ reason = 'manual', forceBuild = false
       markSchedulerAfterSchedule({ status: 'error', message: error.message, db })
       throw error
     } finally {
-      activeJob = null
+      releaseJob(jobId)
     }
   })()
-  activeJob = { kind: 'schedule', promise, jobId }
+  jobSlot().active.promise = promise
   return promise
 }
 
-export async function runHousesRebuild({ places = [], build = true } = {}) {
-  if (activeJob) {
-    const error = new Error(`job already running: ${activeJob.kind}`)
-    error.status = 409
-    throw error
-  }
+export function runHousesRebuild({ places = [], build = true } = {}) {
   const db = getDb(resolveSqlitePath())
   const placeArg = places.length ? places.join(',') : 'all'
-  const jobId = insertJobRun({
-    kind: 'houses',
-    status: 'running',
-    places,
-    message: `redo ${placeArg}`,
-  }, db)
+  const jobId = claimJob('houses', { places, message: `redo ${placeArg}` })
   const args = ['--phase=houses', '--redo']
   if (places.length) args.push(`--place=${placeArg}`)
   const onProgress = bindJobProgress(jobId, db)
@@ -210,27 +243,20 @@ export async function runHousesRebuild({ places = [], build = true } = {}) {
       )
       throw error
     } finally {
-      activeJob = null
+      releaseJob(jobId)
     }
   })()
-  activeJob = { kind: 'houses', promise, jobId }
+  jobSlot().active.promise = promise
   return promise
 }
 
-export async function runMapBuild({ places = [] } = {}) {
-  if (activeJob) {
-    const error = new Error(`job already running: ${activeJob.kind}`)
-    error.status = 409
-    throw error
-  }
+export function runMapBuild({ places = [] } = {}) {
   const db = getDb(resolveSqlitePath())
   const placeArg = places.length ? places.join(',') : ''
-  const jobId = insertJobRun({
-    kind: 'map',
-    status: 'running',
+  const jobId = claimJob('map', {
     places: places.length ? places : null,
     message: placeArg ? `build ${placeArg}` : 'build all',
-  }, db)
+  })
   const onProgress = bindJobProgress(jobId, db)
   const args = placeArg ? [`--place=${placeArg}`] : []
   const promise = (async () => {
@@ -247,21 +273,16 @@ export async function runMapBuild({ places = [] } = {}) {
       )
       throw error
     } finally {
-      activeJob = null
+      releaseJob(jobId)
     }
   })()
-  activeJob = { kind: 'map', promise, jobId }
+  jobSlot().active.promise = promise
   return promise
 }
 
-export async function runCookiesRefresh() {
-  if (activeJob) {
-    const error = new Error(`job already running: ${activeJob.kind}`)
-    error.status = 409
-    throw error
-  }
+export function runCookiesRefresh() {
   const db = getDb(resolveSqlitePath())
-  const jobId = insertJobRun({ kind: 'cookies', status: 'running' }, db)
+  const jobId = claimJob('cookies', { message: 'cookies' })
   const promise = (async () => {
     try {
       const result = await runNodeScript('scripts/dump-cookies.js')
@@ -284,27 +305,17 @@ export async function runCookiesRefresh() {
       )
       throw error
     } finally {
-      activeJob = null
+      releaseJob(jobId)
     }
   })()
-  activeJob = { kind: 'cookies', promise }
+  jobSlot().active.promise = promise
   return promise
 }
 
-export async function runPlaceDump(placeId) {
+export function runPlaceDump(placeId) {
   if (!placeId) throw new Error('placeId required')
-  if (activeJob) {
-    const error = new Error(`job already running: ${activeJob.kind}`)
-    error.status = 409
-    throw error
-  }
   const db = getDb(resolveSqlitePath())
-  const jobId = insertJobRun({
-    kind: 'houses',
-    status: 'running',
-    places: [placeId],
-    message: `dump ${placeId}`,
-  }, db)
+  const jobId = claimJob('houses', { places: [placeId], message: `dump ${placeId}` })
   const onProgress = bindJobProgress(jobId, db)
   const promise = (async () => {
     let log = ''
@@ -332,10 +343,10 @@ export async function runPlaceDump(placeId) {
       )
       throw error
     } finally {
-      activeJob = null
+      releaseJob(jobId)
     }
   })()
-  activeJob = { kind: 'houses', promise, jobId }
+  jobSlot().active.promise = promise
   return promise
 }
 

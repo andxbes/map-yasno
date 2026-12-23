@@ -181,8 +181,9 @@ export default function AdminDashboard() {
   const scheduler = status.scheduler || {}
   const tz = status.timeZone || DEFAULT_APP_TZ
   const fmt = (value: string | null | undefined) => formatInTimeZone(value, tz)
-  const activeKind = scheduler.activeJob?.kind
-  const liveLine = status.jobProgress || scheduler.activeJob?.progress || null
+  const runningJob = (status.jobs || []).find((job) => job.status === 'running')
+  const activeKind = scheduler.activeJob?.kind || runningJob?.kind
+  const liveLine = status.jobProgress || scheduler.activeJob?.progress || runningJob?.message || null
 
   return (
     <div className="space-y-8">

@@ -72,7 +72,11 @@ export async function POST(request: Request) {
     // Imported scheduler.* is from another host — re-arm poll (stale next_run_at).
     nudgeScheduleCron({ reason: 'imported — schedule poll armed' })
     // SQLite has groups/schedule; map.json / places/* must be rebuilt from it.
-    void runMapBuild({ places: [] }).catch(() => {})
+    try {
+      void runMapBuild({ places: [] }).catch(() => {})
+    } catch {
+      // Import already replaced the DB; a busy slot must not turn that into a 500.
+    }
     return NextResponse.json({
       ok: true,
       message:
