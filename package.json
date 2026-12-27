@@ -20,7 +20,7 @@
     "dump:houses": "npm run node:ts -- scripts/dump-dtek.js --phase=houses --redo",
     "dump:cookies": "npm run node:ts -- scripts/dump-cookies.js",
     "map:build": "npm run node:ts -- scripts/build-map.js",
-    "map:refresh": "npm run dump:schedule && npm run map:build",
+    "map:refresh": "npm run dump:schedule && npm run node:ts -- scripts/build-map.js --after-schedule",
     "clean:data": "node scripts/clean-data.js"
   },
   "engines": {

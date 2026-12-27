@@ -300,9 +300,10 @@ export default function AdminDashboard() {
         <div className="space-y-1">
           <h3 className="m-0 text-base font-semibold">Операції</h3>
           <p className="m-0 text-sm text-muted">
-            Після дампу груп і після зміни графіка карта збирається <strong>автоматично</strong>.
-            Кнопка «Побудувати карту» — якщо треба лише пересобрати без дампу. Redo — лише для
-            вибраних НП нижче.
+            Після дампу груп карта збирається <strong>автоматично</strong>. Після зміни графіка
+            оновлюються слоти в map.json; повний join — лише якщо змінилися групи (дамп або
+            live-уточнення після наступної перевірки розкладу). Кнопка «Побудувати карту» —
+            ручний повний rebuild. Redo — лише для вибраних НП нижче.
           </p>
         </div>
 
@@ -310,13 +311,15 @@ export default function AdminDashboard() {
           <div className="space-y-3 rounded-lg border border-line bg-surface p-4">
             <div className="space-y-1">
               <p className="m-0 text-sm font-semibold">Графік ДТЕК</p>
-              <p className="m-0 text-xs text-muted">Підтягнути слоти + за потреби map:build</p>
+              <p className="m-0 text-xs text-muted">
+                Підтягнути слоти; join лише якщо змінилися групи
+              </p>
             </div>
             <button
               type="button"
               disabled={busy || Boolean(activeKind)}
               className="w-full rounded-lg bg-ink px-3 py-2 text-sm font-semibold text-panel disabled:opacity-50"
-              onClick={() => run('/api/admin/jobs/schedule', { forceBuild: true })}
+              onClick={() => run('/api/admin/jobs/schedule', {})}
             >
               Оновити графік
             </button>

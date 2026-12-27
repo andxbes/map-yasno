@@ -5,6 +5,7 @@
  */
 import 'server-only'
 import { spawn } from 'node:child_process'
+import { access } from 'node:fs/promises'
 import path from 'node:path'
 import {
   abortOrphanJobRuns,
@@ -24,7 +25,7 @@ import { loadProjectEnvSync } from './env'
 import { extractGroupDriftFromLog } from './group-drift'
 import { calendarDateInKyiv, msUntilKyivMidnightCatchup } from './map/schedule'
 import { clearPlaceChunkCache } from './place-chunks'
-import { ROOT, resolveSqlitePath } from './paths'
+import { DATA_DIR, ROOT, resolveSqlitePath } from './paths'
 
 loadProjectEnvSync()
 
@@ -167,7 +168,16 @@ function markSchedulerAfterSchedule({ status, message, db = getDb(resolveSqliteP
   )
 }
 
-export function runScheduleRefresh({ reason = 'manual', forceBuild = false } = {}) {
+async function mapManifestExists() {
+  try {
+    await access(path.join(DATA_DIR, 'map.json'))
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function runScheduleRefresh({ reason = 'manual' } = {}) {
   const db = getDb(resolveSqlitePath())
   const jobId = claimJob('schedule', { message: reason })
   const onProgress = bindJobProgress(jobId, db)
@@ -182,12 +192,18 @@ export function runScheduleRefresh({ reason = 'manual', forceBuild = false } = {
       const afterUpdated = getMeta(db, 'scheduleUpdatedAt')
       const changed = afterToday !== beforeToday || afterUpdated !== beforeUpdated
       const groupsDirty = housesMapIsDirty(db)
-      if (forceBuild || changed || groupsDirty) {
+      const mapMissing = !(await mapManifestExists())
+      // Live clicks bump housesRevision; join waits for this poll. Schedule-only
+      // rewrites slots in map.json and leaves places/*.json alone.
+      if (groupsDirty || mapMissing) {
         const build = await runNodeScript('scripts/build-map.js', [], { onProgress })
         log += build.log + '\n'
         clearPlaceChunkCache()
+      } else if (changed) {
+        const patched = await runNodeScript('scripts/build-map.js', ['--schedule-only'], { onProgress })
+        log += patched.log + '\n'
       } else {
-        log += 'map:build skipped (schedule unchanged)\n'
+        log += 'map:build skipped (schedule unchanged, groups unchanged)\n'
       }
       const message = changed ? 'updated' : groupsDirty ? 'groups' : 'unchanged'
       finishJobRun(jobId, { status: 'ok', message, logText: log }, db)

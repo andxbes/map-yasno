@@ -52,9 +52,9 @@ SQLite створюється порожньою при першому стар�
 |----|--------|---------|------|
 | Адреса → група (`GPV…`) | POST `getHomeNum` | `npm run dump:houses` / адмін «Перебудувати групи»; клік по вулиці теж підтягує live-групи в SQLite | рідко (drift); кліки — між дампами |
 | Розклад груп | fact у `getHomeNum` | `npm run map:refresh` / авто-poll / адмін «Оновити графік» | щодня / за потреби |
-| Контури + join | OSM PBF + матч | `npm run map:build` | після нового place / після houses. Кеш OSM збирається з Geofabrik `ukraine-latest.osm.pbf` (`data/ukraine-latest.osm.pbf`, ~847 МБ, качається один раз). Публічний Overpass лишається запасним шляхом: будинки й вулиці окремими запитами, велике НП ріжеться на bbox-плитки `OVERPASS_TILE_DEG`. |
+| Контури + join | OSM PBF + матч | `npm run map:build` | після нового place / після houses / коли групи на карті відстали від SQLite. Кеш OSM збирається з Geofabrik `ukraine-latest.osm.pbf` (`data/ukraine-latest.osm.pbf`, ~847 МБ, качається один раз). Публічний Overpass лишається запасним шляхом: будинки й вулиці окремими запитами, велике НП ріжеться на bbox-плитки `OVERPASS_TILE_DEG`. |
 
-`map:refresh` **не** збирає адреси заново. Група живе в SQLite, доки не зробиш houses-redo або клік по вулиці не оновить її з live `getHomeNum`. Кольори на карті після кліку чекають наступної перевірки розкладу (`map:build`, якщо `housesRevision` новіший за карту).
+`map:refresh` **не** збирає адреси заново. Після dump розкладу, якщо групи в SQLite збігаються з картою (`housesRevision` = `mapHousesRevision`), переписуються лише слоти в `map.json` (`build-map.js --schedule-only`); `places/*.json` лишаються. Повний join іде, коли `housesRevision` новіший за карту (дамп груп або live-кліки) або коли `map.json` ще немає. Група живе в SQLite, доки не зробиш houses-redo або клік по вулиці не оновить її з live `getHomeNum`. Кольори на карті після кліку чекають наступної перевірки розкладу (`map:build`, якщо `housesRevision` новіший за карту).
 
 ---
 
@@ -77,7 +77,7 @@ SQLite створюється порожньою при першому стар�
 | `npm run stop` | `pm2 stop map-yasno` |
 | `npm run restart` | `pm2 restart map-yasno` |
 | `npm run map` | alias на `start` |
-| `npm run dump:*` / `map:build` | внутрішні воркери (їх викликає адмінка / cron через `lib/jobs`) |
+| `npm run dump:*` / `map:build` / `map:refresh` | внутрішні воркери (їх викликає адмінка / cron через `lib/jobs`). `map:refresh` = dump розкладу + `--after-schedule` (слоти в `map.json`, повний join лише якщо групи dirty) |
 | `npm run clean:data` | прибрати сміття в `data/` |
 
 Дані з нуля: `/admin/places` → додати НП → дамп → оновити графік. Джерело правди — SQLite; sidecar JSON (`schedule-fetch`, `schedule-meta`, `dtek-dnem`) більше не пишуться.
@@ -88,7 +88,7 @@ SQLite створюється порожньою при першому стар�
 
 - Сторінки в `app/**/page.tsx` — Server Components (без `'use client'`); інтерактив у `components/admin/*`.
 - Пароль: `ADMIN_PASSWORD`. Після **5** невдалих спроб з IP — блок **10 хвилин**. Додатково загальний ліміт **20** невдалих логінів за 10 хвилин. `X-Forwarded-For` / `X-Real-IP` читаються лише при `TRUST_PROXY=1` (інакше клієнт міг би підмінити IP і обійти lockout). Без проксі всі прямі заходи йдуть у кошик `local`. Cookie сесії: `HttpOnly`, `SameSite=Strict`. `Secure` не ставимо, поки прод на HTTP.
-- Дашборд: авто-оновлення графіка; одночасно крутиться лише **одна** задача (ручний запуск, cron, дамп, map:build, cookies). Повторний старт, поки попередня ще `running`, отримує `409` і в журналі не з’являється другий рядок. Кнопки операцій вимкнені, поки в «Останні задачі» є `running`. Після **дампу груп** і після **зміни розкладу** завжди йде `map:build`. Якщо графік `unchanged`, build усе одно запускається, коли live-кліки змінили групи в SQLite (`meta.housesRevision` ≠ `meta.mapHousesRevision`); інакше build пропускається. Під час `map` — прогрес `N/M` НП + фаза OSM/join; рядок PBF/Overpass не затирає крок. Кнопка «Побудувати карту» — ручний повний rebuild.
+- Дашборд: авто-оновлення графіка; одночасно крутиться лише **одна** задача (ручний запуск, cron, дамп, map:build, cookies). Повторний старт, поки попередня ще `running`, отримує `409` і в журналі не з’являється другий рядок. Кнопки операцій вимкнені, поки в «Останні задачі» є `running`. Після **дампу груп** завжди йде `map:build`. Після **зміни розкладу** (ручна кнопка й авто-poll), якщо групи на карті збігаються з SQLite, оновлюються слоти в `map.json` без OSM/join. Повний `map:build` після перевірки розкладу йде, коли live-кліки або дамп змінили групи (`meta.housesRevision` ≠ `meta.mapHousesRevision`) або коли `map.json` відсутній. Якщо графік `unchanged` і групи чисті, і dump, і build пропускають перезапис карти. Під час `map` — прогрес `N/M` НП + фаза OSM/join; рядок PBF/Overpass не затирає крок. Кнопка «Побудувати карту» — ручний повний rebuild.
 - **База SQLite**: «Завантажити базу» / «Імпортувати базу» — локалка ↔ прод. Імпорт: magic + таблиці, `*.bak`, після заміни гасить «сирітські» `job_runs` зі статусом `running`, **переозброює** schedule-poll (`nudgeScheduleCron` — інакше `next_run_at` з прода лишається в минулому) і стартує `map:build`. Адмін-джоби крутяться через `node --experimental-strip-types` (без `tsx`).
 - `/admin/cookies` — статус / ручна вставка / `dump:cookies`. Куки в SQLite (`meta.dtekCookie`); при старті можуть бути порожні. Legacy `DTEK_COOKIE` з `.env.local` один раз мігрує в БД.
 - `/admin/places` — список, enable/disable, майстер додавання. Пошук ДТЕК читає SQLite; якщо довідник порожній — один live `getStreets` (потрібні куки) і кешує міста в БД. Пошук згортає `и/і/ї` (напр. «Єлізаветівка» → `с. Єлизаветівка`). Nominatim: `limit=20` + soft `viewbox` біля Кам’янського (можна дописати район/область у запит).
@@ -117,10 +117,12 @@ SQLite створюється порожньою при першому стар�
 ```
 ДТЕК ajax ──► dump-dtek ──► SQLite (SQLITE_PATH)
                                │
-                               ▼
-                          map:build ──► map.json + places/*.json
-                               │
-     instrumentation ensureScheduler (poll) ───┘
+              ┌────────────────┼────────────────┐
+              ▼                                 ▼
+     schedule-only slots                 map:build (join)
+     у map.json                          map.json + places/*.json
+              │                                 │
+     instrumentation ensureScheduler (poll) ────┘
                                │
                          Next API + React map + /admin
 ```

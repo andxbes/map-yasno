@@ -12,15 +12,12 @@ export async function POST(request: Request) {
   if (!isAdminRequest(request)) {
     return NextResponse.json({ error: 'unauthorized' }, { status: 401 })
   }
-  const body = await request.json().catch(() => ({}))
+  await request.json().catch(() => ({}))
   try {
-    const forceBuild = Boolean(body.forceBuild)
-    void runScheduleRefresh({ reason: 'admin', forceBuild }).catch(() => {})
+    void runScheduleRefresh({ reason: 'admin' }).catch(() => {})
     return NextResponse.json({
       ok: true,
-      message: forceBuild
-        ? 'Оновлення графіка + map:build запущено'
-        : 'Оновлення графіка запущено',
+      message: 'Оновлення графіка запущено',
     })
   } catch (error) {
     const status = Number((error as { status?: number }).status) || 500

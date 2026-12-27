@@ -4,6 +4,8 @@
  *
  *   node scripts/build-map.js
  *   node scripts/build-map.js --place=auly,yelyzavetivka
+ *   node scripts/build-map.js --schedule-only   # rewrite map.json slots; keep places/*.json
+ *   node scripts/build-map.js --after-schedule  # schedule-only unless groups dirty / map missing
  *
  * Buildings (polygons) where OSM has addr:*; streets (lines) where OSM has
  * highway+name matched to DTEK street names — covers villages with few footprints.
@@ -12,7 +14,14 @@
 import { access, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { getDb, getHousesRevision, getScheduleBundle, listAddresses, setMapHousesRevision } from '@/lib/db/index.ts'
+import {
+  getDb,
+  getHousesRevision,
+  getScheduleBundle,
+  housesMapIsDirty,
+  listAddresses,
+  setMapHousesRevision,
+} from '@/lib/db/index.ts'
 import { loadProjectEnvSync } from '@/lib/env.ts'
 import { colorForGroupId } from '@/lib/map/schedule.ts'
 import { resolveSqlitePath } from '@/lib/paths.ts'
@@ -446,6 +455,10 @@ const STREET_TYPE_CANON = {
 function arg(name, fallback) {
   const hit = process.argv.find((item) => item.startsWith(`--${name}=`))
   return hit ? hit.slice(name.length + 3) : fallback
+}
+
+function flag(name) {
+  return process.argv.includes(`--${name}`)
 }
 
 function streetParts(value) {
@@ -1231,9 +1244,124 @@ function nextCalendarDay(isoDate) {
   return dt.toISOString().slice(0, 10)
 }
 
+function onMapFromPrevGroups(groups) {
+  const onMap = new Map()
+  for (const group of groups || []) {
+    if (!group?.id) continue
+    onMap.set(group.id, Number(group.onMap) || 0)
+  }
+  return onMap
+}
+
+/** Groups + today/tomorrow slots for the UI manifest. Geometry stays in places/*.json. */
+function manifestGroupsFromSchedule({ schedule, allAddresses, placeMeta, onMap }) {
+  const today = schedule.today
+  const tomorrow = nextCalendarDay(today)
+  const day = today ? schedule.days?.[today] || {} : {}
+  const dayTomorrow =
+    tomorrow && schedule.days?.[tomorrow] ? schedule.days[tomorrow] : null
+  const hasTomorrow = Boolean(dayTomorrow && Object.keys(dayTomorrow).length)
+  const houseCounts = new Map()
+  for (const id of Object.keys(day)) houseCounts.set(id, 0)
+  if (dayTomorrow) for (const id of Object.keys(dayTomorrow)) houseCounts.set(id, houseCounts.get(id) || 0)
+  const manifestPlaces = getEnabledPlaces().filter((place) =>
+    (placeMeta || []).some((row) => row.id === place.id),
+  )
+  const activeCitySet = new Set(manifestPlaces.flatMap((place) => place.dtekCities))
+  for (const row of allAddresses) {
+    if (!activeCitySet.has(row.city)) continue
+    const ids = row.groups?.length ? row.groups : [row.group].filter(Boolean)
+    for (const id of new Set(ids)) houseCounts.set(id, (houseCounts.get(id) || 0) + 1)
+  }
+  const groupOrder = (id) => {
+    const match = String(id).match(/(\d+)(?:\.(\d+))?/)
+    return match ? [Number(match[1]), Number(match[2] || 0)] : [999, 999]
+  }
+  const ids = [...houseCounts.keys()].sort((a, b) => {
+    const byHouses = (houseCounts.get(b) || 0) - (houseCounts.get(a) || 0)
+    if (byHouses) return byHouses
+    const [am, asub] = groupOrder(a)
+    const [bm, bsub] = groupOrder(b)
+    return am - bm || asub - bsub
+  })
+  const groups = ids.map((id) => ({
+    id,
+    color: colorForGroupId(id),
+    houses: houseCounts.get(id) || 0,
+    onMap: onMap.get(id) || 0,
+    slots: day[id]?.slots || [],
+    slotsTomorrow: hasTomorrow ? dayTomorrow[id]?.slots || [] : undefined,
+  }))
+  return {
+    today,
+    tomorrow: hasTomorrow ? tomorrow : null,
+    hasTomorrow,
+    groups,
+  }
+}
+
+/** Rewrite slots in map.json from SQLite. Place geometry files stay as they are. */
+async function refreshScheduleManifest(outPath) {
+  if (!(await pathExists(outPath))) {
+    throw new Error('map.json missing — run full map:build first')
+  }
+  progress('map schedule · map.json')
+  const prev = JSON.parse(await readFile(outPath, 'utf8'))
+  if (!Array.isArray(prev.places) || !prev.places.length) {
+    throw new Error('map.json has no places — run full map:build first')
+  }
+  const db = getDb(resolveSqlitePath())
+  const allAddresses = listAddresses(db)
+  const scheduleBundle = getScheduleBundle(db)
+  const schedule = {
+    today: scheduleBundle.today,
+    updatedAt: scheduleBundle.updatedAt,
+    days: scheduleBundle.days,
+  }
+  const { today, tomorrow, hasTomorrow, groups } = manifestGroupsFromSchedule({
+    schedule,
+    allAddresses,
+    placeMeta: prev.places,
+    onMap: onMapFromPrevGroups(prev.groups),
+  })
+  const payload = {
+    ...prev,
+    today,
+    tomorrow,
+    hasTomorrow,
+    updatedAt: schedule.updatedAt || prev.updatedAt || null,
+    legend: scheduleBundle.legend || prev.legend || {},
+    groups,
+  }
+  await writeJsonAtomic(outPath, payload)
+  console.log(
+    `wrote ${outPath} (schedule only); today=${today} groups=${groups.length} updatedAt=${payload.updatedAt}`,
+  )
+}
+
 async function main() {
   const outPath = path.resolve(ROOT, arg('out', 'data/map.json'))
   const placeArg = arg('place', '')
+  const scheduleOnly = flag('schedule-only')
+  const afterSchedule = flag('after-schedule')
+  if (scheduleOnly || afterSchedule) {
+    const db = getDb(resolveSqlitePath())
+    const mapReady = await pathExists(outPath)
+    const dirty = housesMapIsDirty(db)
+    if (scheduleOnly) {
+      await refreshScheduleManifest(outPath)
+      return
+    }
+    if (mapReady && !dirty) {
+      await refreshScheduleManifest(outPath)
+      return
+    }
+    console.log(
+      dirty
+        ? 'after-schedule: groups changed — full map:build'
+        : 'after-schedule: map.json missing — full map:build',
+    )
+  }
 
   const db = getDb(resolveSqlitePath())
   // Capture before join so clicks during the build stay dirty for the next poll.
@@ -1406,44 +1534,12 @@ async function main() {
   progress(`map writing map.json · ${finalPlaceMeta.length} place(s)`)
 
   const schedule = dump.schedule || {}
-  const today = schedule.today
-  const tomorrow = nextCalendarDay(today)
-  const day = today ? schedule.days?.[today] || {} : {}
-  const dayTomorrow =
-    tomorrow && schedule.days?.[tomorrow] ? schedule.days[tomorrow] : null
-  const hasTomorrow = Boolean(dayTomorrow && Object.keys(dayTomorrow).length)
-  const houseCounts = new Map()
-  for (const id of Object.keys(day)) houseCounts.set(id, 0)
-  if (dayTomorrow) for (const id of Object.keys(dayTomorrow)) houseCounts.set(id, houseCounts.get(id) || 0)
-  const manifestPlaces = getEnabledPlaces().filter((place) =>
-    finalPlaceMeta.some((row) => row.id === place.id),
-  )
-  const activeCitySet = new Set(manifestPlaces.flatMap((place) => place.dtekCities))
-  for (const row of allAddresses) {
-    if (!activeCitySet.has(row.city)) continue
-    const ids = row.groups?.length ? row.groups : [row.group].filter(Boolean)
-    for (const id of new Set(ids)) houseCounts.set(id, (houseCounts.get(id) || 0) + 1)
-  }
-  const groupOrder = (id) => {
-    const match = String(id).match(/(\d+)(?:\.(\d+))?/)
-    return match ? [Number(match[1]), Number(match[2] || 0)] : [999, 999]
-  }
-  const ids = [...houseCounts.keys()].sort((a, b) => {
-    const byHouses = (houseCounts.get(b) || 0) - (houseCounts.get(a) || 0)
-    if (byHouses) return byHouses
-    const [am, asub] = groupOrder(a)
-    const [bm, bsub] = groupOrder(b)
-    return am - bm || asub - bsub
+  const { today, tomorrow, hasTomorrow, groups } = manifestGroupsFromSchedule({
+    schedule,
+    allAddresses,
+    placeMeta: finalPlaceMeta,
+    onMap,
   })
-
-  const groups = ids.map((id) => ({
-    id,
-    color: colorForGroupId(id),
-    houses: houseCounts.get(id) || 0,
-    onMap: onMap.get(id) || 0,
-    slots: day[id]?.slots || [],
-    slotsTomorrow: hasTomorrow ? dayTomorrow[id]?.slots || [] : undefined,
-  }))
 
   finalPlaceMeta = finalPlaceMeta.sort((a, b) => a.label.localeCompare(b.label, 'uk'))
   const defaultPlace =
