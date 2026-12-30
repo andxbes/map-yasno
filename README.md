@@ -52,7 +52,7 @@ SQLite створюється порожньою при першому стар�
 |----|--------|---------|------|
 | Адреса → група (`GPV…`) | POST `getHomeNum` | `npm run dump:houses` / адмін «Перебудувати групи»; клік по вулиці теж підтягує live-групи в SQLite | рідко (drift); кліки — між дампами |
 | Розклад груп | fact у `getHomeNum` | `npm run map:refresh` / авто-poll / адмін «Оновити графік» | щодня / за потреби |
-| Контури + join | OSM PBF + матч | `npm run map:build` | після нового place / після houses / коли групи на карті відстали від SQLite. Кеш OSM збирається з Geofabrik `ukraine-latest.osm.pbf` (`data/ukraine-latest.osm.pbf`, ~847 МБ, качається один раз). Публічний Overpass лишається запасним шляхом: будинки й вулиці окремими запитами, велике НП ріжеться на bbox-плитки `OVERPASS_TILE_DEG`. |
+| Контури + join | OSM PBF + матч | `npm run map:build` | після нового place / після houses / коли групи на карті відстали від SQLite. Кеш OSM збирається з обласного `dnipropetrovsk_oblast-latest.osm.pbf` (`data/dnipropetrovsk-oblast-latest.osm.pbf`, ~59 МБ, качається один раз). Повний `data/ukraine-latest.osm.pbf` після успішної заміни стирається. Публічний Overpass лишається запасним шляхом: будинки й вулиці окремими запитами, велике НП ріжеться на bbox-плитки `OVERPASS_TILE_DEG`. |
 
 `map:refresh` **не** збирає адреси заново. Після dump розкладу, якщо групи в SQLite збігаються з картою (`housesRevision` = `mapHousesRevision`), переписуються лише слоти в `map.json` (`build-map.js --schedule-only`); `places/*.json` лишаються. Повний join іде, коли `housesRevision` новіший за карту (дамп груп або live-кліки) або коли `map.json` ще немає. Група живе в SQLite, доки не зробиш houses-redo або клік по вулиці не оновить її з live `getHomeNum`. Кольори на карті після кліку чекають наступної перевірки розкладу (`map:build`, якщо `housesRevision` новіший за карту).
 
@@ -132,7 +132,7 @@ SQLite створюється порожньою при першому стар�
 | SQLite | houses, schedule_slots, streets_by_city, done_streets, street_outage_cache, places, jobs, scheduler, admin_lockout, meta (`dtekCookie`, fetchStatus, `housesRevision`, `mapHousesRevision`, …) |
 | `data/map.json` | маніфест UI (groups, today/tomorrow, places index) |
 | `data/places/{id}.json` | геометрія одного НП |
-| `data/ukraine-latest.osm.pbf` | локальний extract OSM (Geofabrik), джерело контурів |
+| `data/dnipropetrovsk-oblast-latest.osm.pbf` | локальний extract OSM (Дніпропетровська область), джерело контурів |
 | `data/osm-*.json` | кеш будинків / вулиць для join |
 | `data/osm-tiles/` | незавершений Overpass fallback (чекпоінти плиток) |
 
@@ -151,6 +151,7 @@ SQLite створюється порожньою при першому стар�
 | `ADMIN_PASSWORD`, `SQLITE_PATH`, `APP_TZ`, … | адмін, БД, годинник UI (куки ДТЕК — у SQLite) |
 | `TRUST_PROXY` | `1` лише якщо свій reverse-proxy перезаписує `X-Forwarded-For` |
 | `STREET_OUTAGE_RATE_LIMIT`, `STREET_OUTAGE_MISS_LIMIT`, `PLACE_RATE_LIMIT` | ліміти публічних API; без проксі див. `*_SHARED_RATE_LIMIT` |
+| `OSM_PBF_PATH`, `OSM_PBF_URL` | локальний PBF і джерело завантаження; default — обласний extract ~59 МБ. Старі значення `ukraine-latest` ігноруються |
 
 Приклад прод за NAT: `PORT=4173`, `HOST=0.0.0.0`, `PUBLIC_HOST=93.x.x.x`, `PUBLIC_PORT=1234` → в логу `http://93.x.x.x:1234`.
 

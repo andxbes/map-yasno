@@ -31,7 +31,7 @@ import {
   osmStreetsFile,
   resolvePlaces,
 } from './places.js'
-import { ensureUkrainePbf, extractPlaceFromPbf } from './osm-pbf.js'
+import { ensureOsmPbf, extractPlaceFromPbf } from './osm-pbf.js'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 loadProjectEnvSync()
@@ -583,9 +583,9 @@ function bufferLine(coords, radiusM = 32) {
 }
 
 /**
- * Fill missing OSM caches. Prefer a local Geofabrik PBF extract; Overpass tiles
- * stay as fallback. On failure does NOT write empty cache (so the next build
- * can retry); this run continues with in-memory empty OSM.
+ * Fill missing OSM caches. Prefer a local Dnipropetrovsk oblast PBF extract;
+ * Overpass tiles stay as fallback. On failure does NOT write empty cache (so
+ * the next build can retry); this run continues with in-memory empty OSM.
  */
 async function ensureOsmFiles(place) {
   const buildingsPath = path.resolve(ROOT, osmBuildingsFile(place))
@@ -603,7 +603,7 @@ async function ensureOsmFiles(place) {
 
   try {
     progressDetail('extract PBF')
-    const pbfFile = await ensureUkrainePbf({
+    const pbfFile = await ensureOsmPbf({
       onProgress: (line) => progressDetail(line),
     })
     const bbox = await resolvePlaceBbox(place)
@@ -1361,6 +1361,17 @@ async function main() {
         ? 'after-schedule: groups changed — full map:build'
         : 'after-schedule: map.json missing — full map:build',
     )
+  }
+
+  // Swap the country dump for the oblast extract even when every place already
+  // has osm-*.json caches (typical prod after deploy).
+  try {
+    progress('map OSM · PBF')
+    await ensureOsmPbf({
+      onProgress: (line) => progressDetail(line),
+    })
+  } catch (error) {
+    console.warn(`osm: PBF prepare failed (${error.message || error}) — extract may fall back to Overpass`)
   }
 
   const db = getDb(resolveSqlitePath())

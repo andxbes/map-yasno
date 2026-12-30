@@ -1,10 +1,11 @@
 /**
- * Local OSM extract from Geofabrik ukraine-latest.osm.pbf.
- * Public Overpass often sits in 502/capacity; a country PBF is a one-time download.
+ * Local OSM extract from the Dnipropetrovsk oblast PBF.
+ * DTEK Dnem covers this oblast; the country dump (~850 MB) is unnecessary.
+ * Public Overpass stays as fallback if the PBF download or parse fails.
  */
 
 import { createReadStream, createWriteStream } from 'node:fs'
-import { access, mkdir, rename, stat } from 'node:fs/promises'
+import { access, mkdir, rename, stat, unlink } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -12,15 +13,34 @@ import { fileURLToPath } from 'node:url'
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const parseOsm = createRequire(import.meta.url)('osm-pbf-parser')
 
-const DEFAULT_PBF_URL = 'https://download.geofabrik.de/europe/ukraine-latest.osm.pbf'
+const DEFAULT_PBF_PATH = 'data/dnipropetrovsk-oblast-latest.osm.pbf'
+const DEFAULT_PBF_URL =
+  'https://download.openstreetmap.fr/extracts/europe/ukraine/dnipropetrovsk_oblast-latest.osm.pbf'
+/** Complete oblast extract is ~59 MB; reject truncated leftovers. */
+const MIN_PBF_BYTES = 20_000_000
 const NODE_PAD_DEG = 0.05
 
+const LEGACY_UKRAINE_PATHS = [
+  'data/ukraine-latest.osm.pbf',
+  'data/ukraine-latest.osm.pbf.part',
+]
+const LEGACY_UKRAINE_URL = 'https://download.geofabrik.de/europe/ukraine-latest.osm.pbf'
+
+function isLegacyUkrainePath(value) {
+  const base = path.basename(String(value || ''))
+  return base === 'ukraine-latest.osm.pbf' || base === 'ukraine-latest.osm.pbf.part'
+}
+
 function pbfPath() {
-  return path.resolve(ROOT, process.env.OSM_PBF_PATH || 'data/ukraine-latest.osm.pbf')
+  const raw = process.env.OSM_PBF_PATH || DEFAULT_PBF_PATH
+  if (isLegacyUkrainePath(raw)) return path.resolve(ROOT, DEFAULT_PBF_PATH)
+  return path.resolve(ROOT, raw)
 }
 
 function pbfUrl() {
-  return process.env.OSM_PBF_URL || DEFAULT_PBF_URL
+  const raw = process.env.OSM_PBF_URL || DEFAULT_PBF_URL
+  if (raw === LEGACY_UKRAINE_URL) return DEFAULT_PBF_URL
+  return raw
 }
 
 async function pathExists(full) {
@@ -30,6 +50,12 @@ async function pathExists(full) {
   } catch {
     return false
   }
+}
+
+async function fileReady(full, minBytes) {
+  if (!(await pathExists(full))) return false
+  const info = await stat(full)
+  return info.size > minBytes
 }
 
 function inBbox(lon, lat, bbox) {
@@ -56,18 +82,22 @@ function forEachPbfBatch(file, onBatch) {
   })
 }
 
-export async function ensureUkrainePbf({ onProgress } = {}) {
-  const dest = pbfPath()
-  if (await pathExists(dest)) {
-    const info = await stat(dest)
-    if (info.size > 50_000_000) return dest
+async function removeLegacyUkrainePbf({ onProgress } = {}) {
+  for (const rel of LEGACY_UKRAINE_PATHS) {
+    const full = path.resolve(ROOT, rel)
+    if (!(await pathExists(full))) continue
+    await unlink(full)
+    const line = `прибрав старий ${rel}`
+    console.log(`osm: ${line}`)
+    onProgress?.(line)
   }
+}
 
+async function downloadPbf(dest, url, { onProgress } = {}) {
   await mkdir(path.dirname(dest), { recursive: true })
-  const url = pbfUrl()
   onProgress?.(`качаю ${url}`)
   const response = await fetch(url, {
-    headers: { 'User-Agent': 'map-yasno/0.1 (local map build; Geofabrik extract)' },
+    headers: { 'User-Agent': 'map-yasno/0.1 (local map build; Dnipropetrovsk OSM extract)' },
     redirect: 'follow',
   })
   if (!response.ok || !response.body) {
@@ -103,6 +133,39 @@ export async function ensureUkrainePbf({ onProgress } = {}) {
   }
   onProgress?.(`PBF готовий ${Math.round(got / 1e6)} МБ`)
   return dest
+}
+
+/**
+ * Keep a local oblast PBF on disk. After it is ready, delete the old
+ * country dump (`data/ukraine-latest.osm.pbf`) if a previous deploy left it.
+ * If the oblast download fails and the country file is still there, use it
+ * for this run and retry the swap on the next build.
+ */
+export async function ensureOsmPbf({ onProgress } = {}) {
+  const dest = pbfPath()
+  if (await fileReady(dest, MIN_PBF_BYTES)) {
+    await removeLegacyUkrainePbf({ onProgress })
+    return dest
+  }
+
+  try {
+    await downloadPbf(dest, pbfUrl(), { onProgress })
+    if (!(await fileReady(dest, MIN_PBF_BYTES))) {
+      throw new Error(`PBF too small after download (${dest})`)
+    }
+    await removeLegacyUkrainePbf({ onProgress })
+    return dest
+  } catch (error) {
+    const legacy = path.resolve(ROOT, 'data/ukraine-latest.osm.pbf')
+    if (await fileReady(legacy, 50_000_000)) {
+      console.warn(
+        `osm: oblast PBF unavailable (${error.message || error}) — using leftover ukraine-latest.osm.pbf this run`,
+      )
+      onProgress?.('oblast PBF недоступний, тимчасово ukraine-latest')
+      return legacy
+    }
+    throw error
+  }
 }
 
 /**
